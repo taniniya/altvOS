@@ -16,7 +16,7 @@ import java.util.function.IntConsumer;
 import javax.net.ssl.HttpsURLConnection;
 
 final class GithubRelease {
-    private static final String REPO = "glukhsergey/altvOS";
+    private static final String REPO = "taniniya/altvOS";
     final String version, notes, url;
     final long size;
 
