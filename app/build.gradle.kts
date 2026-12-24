@@ -62,6 +62,11 @@ val buildRust by tasks.registering(Exec::class) {
         environment("ANDROID_NDK", ndk.absolutePath)
         // cargo-ndk's ANDROID_PLATFORM is the minimum API. Slint's Java build uses the compile SDK.
         environment("ANDROID_JAR", sdk.resolve("platforms/android-${compileAndroidApi}/android.jar").absolutePath)
+        // NDK 27 libc++ references strto*_l (API 26); make them weak and
+        // provide local shims in lib.rs so API 25 can load the library.
+        val weakSymbols = "-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__"
+        environment("CFLAGS", weakSymbols)
+        environment("CXXFLAGS", weakSymbols)
     }
 
     val targets = androidAbis.flatMap { listOf("-t", it) }
