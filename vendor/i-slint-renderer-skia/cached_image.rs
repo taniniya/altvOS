@@ -9,8 +9,26 @@ use i_slint_core::graphics::{
 use i_slint_core::items::ImageFit;
 use i_slint_core::lengths::{LogicalSize, ScaleFactor};
 
-struct SkiaCachedImage {
-    image: skia_safe::Image,
+// A resolution-independent fill. The renderer evaluates its brushes in
+// destination coordinates, without a raster image or an intermediate target.
+use super::backdrop::BrushStack;
+
+i_slint_core::OpaqueImageVTable_static! {
+    static BRUSH_STACK_VT for BrushStack
+}
+
+impl OpaqueImage for BrushStack {
+    fn size(&self) -> IntSize { IntSize::new(1, 1) }
+    fn cache_key(&self) -> ImageCacheKey { ImageCacheKey::Invalid }
+}
+
+/// Three smooth linear gradients, opaque base first, for an ImageFit::Fill item.
+pub fn brush_stack(layers: [i_slint_core::Brush; 3]) -> Image {
+    ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(BrushStack::new(layers)))).into()
+}
+
+pub(super) struct SkiaCachedImage {
+    pub(super) image: skia_safe::Image,
     cache_key: ImageCacheKey,
 }
 
@@ -89,6 +107,11 @@ pub fn static_rgba(data: &'static [u8], width: u16, height: u16) -> Image {
     static_pixels(data, width, height, skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Opaque)
 }
 
+/// Static RGBA artwork with independent alpha, as decoded from a PNG.
+pub fn static_art(data: &'static [u8], width: u16, height: u16) -> Image {
+    static_pixels(data, width, height, skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Unpremul)
+}
+
 /// File-backed coverage for white control masks. The renderer applies the tint.
 pub fn static_mask(data: &'static [u8], width: u16, height: u16) -> Image {
     static_pixels(data, width, height, skia_safe::ColorType::Alpha8, skia_safe::AlphaType::Premul)
@@ -110,6 +133,51 @@ fn static_pixels(data: &'static [u8], width: u16, height: u16,
     ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
         SkiaCachedImage { image, cache_key: ImageCacheKey::Invalid },
     ))).into()
+}
+
+/// A uniquely owned CPU bitmap. Fill on the loader, then consume on the UI
+/// thread. No GPU handle or Slint object crosses the thread boundary.
+#[cfg(target_os = "android")]
+pub struct RasterBuffer(skia_safe::Bitmap);
+
+// SAFETY: SkBitmap's fields must not be shared between threads. The only
+// constructor allocates private pixels. No clone, PixelRef or mutable alias
+// escapes, and the conversion to an immutable image consumes the owner.
+#[cfg(target_os = "android")]
+unsafe impl Send for RasterBuffer {}
+
+#[cfg(target_os = "android")]
+impl RasterBuffer {
+    pub fn rgba(width: u32, height: u32, premultiplied: bool) -> Option<Self> {
+        use skia_safe::{AlphaType, ColorType, ImageInfo};
+        let alpha = if premultiplied { AlphaType::Premul } else { AlphaType::Unpremul };
+        let info = ImageInfo::new(
+            (width.try_into().ok()?, height.try_into().ok()?),
+            ColorType::RGBA8888, alpha, None,
+        );
+        let mut bitmap = skia_safe::Bitmap::new();
+        if width == 0 || height == 0 || !bitmap.try_alloc_pixels_info(&info, None) {
+            return None;
+        }
+        bitmap.erase_color(skia_safe::Color::TRANSPARENT);
+        Some(Self(bitmap))
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        self.0.peek_pixels().unwrap().bytes_mut().unwrap()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.0.pixmap().bytes().unwrap()
+    }
+
+    pub fn into_image(mut self) -> Image {
+        self.0.set_immutable();
+        let image = self.0.as_image();
+        ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
+            SkiaCachedImage { image, cache_key: ImageCacheKey::Invalid },
+        ))).into()
+    }
 }
 
 // altvOS: store one immutable SkImage instead of keeping both the input RGBA

@@ -1,0 +1,4 @@
+<resources>
+    <string name="power_label">altvOS · قائمة الطاقة</string>
+    <string name="power_description">تفتح قائمة طاقة النظام فقط عند الضغط على إيقاف في altvOS. لا تقرأ الخدمة محتوى الشاشة ولا تتتبع الإجراءات.</string>
+</resources>

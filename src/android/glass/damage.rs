@@ -27,14 +27,53 @@ const EGL_BUFFER_AGE_KHR: i32 = 0x313D;
 
 type Base = (Scene, f32, i32, bool);
 
-pub(super) struct PanelDamage {
+// A back buffer may still contain tiles from an earlier focus transition.
+// Track the extent of the entire burst, not just the current selected tile.
+#[derive(Clone, Copy)]
+struct Bounds([i32; 4]);
+
+impl Bounds {
+    fn union(self, other: Self) -> Self {
+        let [l, t, r, b] = self.0;
+        let [x, y, z, w] = other.0;
+        Self([l.min(x), t.min(y), r.max(z), b.max(w)])
+    }
+
+    fn tile(index: i32, scene: Scene) -> Self {
+        let [w, h] = scene.size;
+        let scale = (w as f32 / 1920.).min(h as f32 / 1080.);
+        let x = w as f32 * 0.5 + (index % 6) as f32 * 298. * scale - 745. * scale;
+        let y = scene.top * h as f32 + (115 + index / 6 * 260) as f32 * scale;
+        // Include the full 1.22x face, feathered shadow and title with padding.
+        Self(
+            [
+                x - 235. * scale,
+                y - 190. * scale,
+                x + 235. * scale,
+                y + 210. * scale,
+            ]
+            .map(|v| v.round() as i32),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Layer {
+    Panel(Base),
+    Grid(Base, Bounds),
+    Shelf(Base),
+}
+
+pub(super) struct FrameDamage {
     set_damage: SetDamage,
     background: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
-    history: [Option<Base>; 4],
+    history: [Option<Layer>; 4],
+    phase: (bool, bool, bool),
+    motion: Option<(i32, Bounds, Instant)>,
     resting_since: Option<Instant>,
 }
 
-impl PanelDamage {
+impl FrameDamage {
     pub fn new(ui: &Launcher) -> Option<Self> {
         // glutin only checks EXT_buffer_age. Android Mali exposes the same
         // attribute via KHR_partial_update even without the EXT extension.
@@ -53,36 +92,88 @@ impl PanelDamage {
             set_damage: unsafe { get_damage_proc(c"eglSetDamageRegionKHR".as_ptr())? },
             background: i_slint_renderer_skia::OpaqueBackground::register(ui.window()),
             history: [None; 4],
+            phase: (false, false, false),
+            motion: None,
             resting_since: None,
         })
     }
 
+    pub fn begin_frame(&mut self, ui: &Launcher) {
+        let phase = (
+            ui.get_settings_opaque(),
+            ui.get_launching(),
+            ui.get_opened() > 0.,
+        );
+        if phase != self.phase {
+            self.phase = phase;
+            self.background.release_scratch();
+        }
+    }
+
     pub fn reset(&mut self) {
         self.history.fill(None);
+        self.motion = None;
         self.resting_since = None;
     }
 
     pub fn update(&mut self, ui: &Launcher, scene: Scene, focus: f32) -> Option<[i32; 4]> {
-        // Only the clock and controls can change on this screen. Wait out
-        // the grid movement before recording a reusable buffer.
-        let base = if ui.get_panel_base_static()
+        let key = (scene, focus, ui.get_grid_revision(), ui.get_enable_glass());
+        let [w, h] = scene.size;
+        let now = Instant::now();
+        let grid = ui.get_grid_base_static()
+            && scene.entrance == 1.
+            && scene.frame == 0
+            && scene.dimming == 1.;
+        let panel = ui.get_panel_base_static()
             && scene.entrance == 1.
             && scene.frame == 0
             && scene.tint_art[3] == 1.
             && scene.dimming == 0.
-            && scene.softness == 0.
-        {
-            let since = self.resting_since.get_or_insert_with(Instant::now);
-            (since.elapsed() >= Duration::from_millis(280))
-                .then(|| (scene, focus, ui.get_grid_revision(), ui.get_enable_glass()))
+            && scene.softness == 0.;
+        let shelf = ui.get_shelf_base_static()
+            && scene.entrance == 1.
+            && scene.frame == 0
+            && scene.dimming == 0.
+            && scene.softness == 0.;
+        let layer = if shelf {
+            self.resting_since = None;
+            self.motion = None;
+            Some(Layer::Shelf(key))
+        } else if grid || panel {
+            let since = self.resting_since.get_or_insert(now);
+            if grid {
+                let index = ui.get_focused_index();
+                let tile = Bounds::tile(index, scene);
+                let (bounds, started) = match self.motion {
+                    Some((previous, dirty, start)) => {
+                        let prev = if now.duration_since(start) < Duration::from_millis(220) {
+                            dirty
+                        } else {
+                            Bounds::tile(previous, scene)
+                        };
+                        (
+                            tile.union(prev),
+                            if previous == index { start } else { now },
+                        )
+                    }
+                    None => (tile, now),
+                };
+                self.motion = Some((index, bounds, started));
+                (now.duration_since(*since) >= Duration::from_millis(200))
+                    .then_some(Layer::Grid(key, bounds))
+            } else {
+                self.motion = None;
+                (now.duration_since(*since) >= Duration::from_millis(280))
+                    .then_some(Layer::Panel(key))
+            }
         } else {
             self.resting_since = None;
+            self.motion = None;
             None
         };
         let mut age = 0;
-        let [w, h] = scene.size;
-        let reuse = base.is_some()
-            && ui.get_opened() > 0.
+        let queried = layer.is_some()
+            && (grid || shelf || ui.get_opened() > 0.)
             && unsafe {
                 eglQuerySurface(
                     eglGetCurrentDisplay(),
@@ -90,21 +181,40 @@ impl PanelDamage {
                     EGL_BUFFER_AGE_KHR,
                     &mut age,
                 ) != 0
-            }
-            && age > 0
-            && self.history.get(age as usize - 1) == Some(&base);
+            };
+        let old = if queried && age > 0 {
+            self.history.get(age as usize - 1).copied().flatten()
+        } else {
+            None
+        };
         self.history.rotate_right(1);
-        self.history[0] = base;
-        if !reuse {
+        self.history[0] = layer;
+        let [l, t, r, b] = match (layer?, old?) {
+            (Layer::Panel(base), Layer::Panel(prev)) if base == prev => {
+                let u = (w as f32 / 16.).min(h as f32 / 9.);
+                [
+                    w - (4.6 * u).ceil() as i32 - 2,
+                    0,
+                    w,
+                    (5.8 * u).ceil() as i32 + 2,
+                ]
+            }
+            (Layer::Grid(base, bounds), Layer::Grid(prev, old)) if base == prev => {
+                bounds.union(old).0
+            }
+            (Layer::Shelf(base), Layer::Shelf(prev)) if base == prev => {
+                let u = (w as f32 / 16.).min(h as f32 / 9.);
+                // Clock sits above the shelf clip and shares a few pixels with it.
+                [0, 0, w, ((0.9 + 5.38) * u).ceil() as i32 + 4]
+            }
+            _ => return None,
+        };
+        let [l, t, r, b] = [l.max(0), t.max(0), r.min(w), b.min(h)];
+        if r <= l || b <= t {
             return None;
         }
-        // Round outward and leave room for edge filtering and pixel alignment.
-        let u = (w as f32 / 16.).min(h as f32 / 9.);
-        let width = ((4.6 * u).ceil() as i32 + 2).min(w);
-        let height = ((5.8 * u).ceil() as i32 + 2).min(h);
-        // With KHR_partial_update alone only pixels OUTSIDE the damage
-        // region are preserved. Declare it before the first window draw.
-        let rect = [w - width, h - height, width, height];
+        // EGL uses a lower-left origin and Skia uses an upper-left origin.
+        let rect = [l, h - b, r - l, b - t];
         unsafe {
             if (self.set_damage)(
                 eglGetCurrentDisplay(),
@@ -116,7 +226,7 @@ impl PanelDamage {
                 return None;
             }
         }
-        self.background.clip([w - width, 0, w, height]);
+        self.background.clip([l, t, r, b]);
         Some(rect)
     }
 }

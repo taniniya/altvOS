@@ -1,73 +1,28 @@
 use super::*;
 
 // Order matches SetupFlow.java. The icon indices reuse the control center symbols.
-const PAGES: [(&str, &str, &str, i32); 12] = [
-    ("", "", "", -1),
-    (
-        "altvOSのセットアップ",
-        "リモコンの矢印キーで選び、OKを押してください。「戻る」で後回しにできます。",
-        "続ける",
-        -1,
-    ),
-    (
-        "Wi-Fiネットワーク",
-        "ネットワーク名の表示と周囲のネットワーク検索には、正確な位置情報へのアクセスが必要です。",
-        "許可する",
-        4,
-    ),
-    (
-        "Bluetooth",
-        "接続中のリモコン、ヘッドホン、ゲームパッドを表示するため、付近のデバイスへのアクセスを許可してください。",
-        "許可する",
-        14,
-    ),
-    (
-        "おすすめ",
-        "テレビ番組へのアクセスを許可すると、Android TVアプリのおすすめをホーム画面に表示できます。",
-        "許可する",
-        15,
-    ),
-    (
-        "プロフィール写真",
-        "アバターの代わりに写真を使うには連絡先へのアクセスが必要です。altvOSはこの端末の自分のプロフィール写真だけを読み取ります。",
-        "写真を使う",
-        2,
-    ),
-    (
-        "画面タイマー",
-        "コントロールセンターから画面オフ時間を設定できるよう、altvOSにシステム設定の変更を許可してください。",
-        "設定を開く",
-        1,
-    ),
-    (
-        "おやすみモード",
-        "コントロールセンターから静かにできるよう、altvOSにおやすみモードの管理を許可してください。",
-        "設定を開く",
-        5,
-    ),
-    (
-        "電源メニュー",
-        "ユーザー補助で「altvOS・電源メニュー」を有効にしてください。このサービスは電源メニューを開くだけで、画面の内容は読み取りません。",
-        "設定を開く",
-        3,
-    ),
-    (
-        "altvOSの更新",
-        "altvOSの更新のため、この提供元からのアプリのインストールを許可してください。各インストールはAndroidで確認が必要です。",
-        "設定を開く",
-        16,
-    ),
-    (
-        "ホーム画面",
-        "altvOSを既定のホーム画面にしますか？リモコンのホームボタンでaltvOSが開くようになります。",
-        "altvOSを選ぶ",
-        0,
-    ),
-    ("", "", "", -1),
+const KEYS: [&str; 12] = [
+    "language",
+    "intro",
+    "wifi",
+    "bluetooth",
+    "tv",
+    "photo",
+    "write",
+    "quiet",
+    "power",
+    "update",
+    "home",
+    "",
 ];
+const ICONS: [i32; 12] = [-1, -1, 4, 14, 15, 2, 1, 5, 3, 16, 0, -1];
 
 impl State {
     pub(super) fn setup(&mut self, ui: &Launcher, command: i32) {
+        if command == 0 && ui.get_setup_page() == 0 {
+            self.android.preview_language(ui.get_setup_language());
+            self.android.apply_copy(ui);
+        }
         let status = self
             .android
             .call(|env, a| {
@@ -80,7 +35,7 @@ impl State {
             return;
         }
         let index = status % 100;
-        let Some(&(title, body, button, icon)) = PAGES.get(index as usize) else {
+        let Some(key) = KEYS.get(index as usize).copied() else {
             if ui.get_setup_page() >= 0 {
                 ui.set_setup_page(-1);
                 self.android.avatar(ui);
@@ -89,19 +44,34 @@ impl State {
             return;
         };
         let declined = status >= 100;
-        ui.set_setup_title(title.into());
-        ui.set_setup_body(body.into());
-        ui.set_setup_icon(icon);
-        ui.set_setup_button(
-            if declined {
-                "もう一度"
-            } else {
-                button
-            }
-            .into(),
-        );
+        if index == 0 {
+            ui.set_setup_title(self.android.text("language.title").into());
+            ui.set_setup_body(self.android.text("language.body").into());
+            ui.set_setup_button(self.android.text("language.continue").into());
+            ui.set_setup_languages(ModelRc::new(VecModel::from(
+                self.android.language_choices(),
+            )));
+            ui.set_setup_language(self.android.language_index());
+        } else if key.is_empty() {
+            ui.set_setup_title("".into());
+            ui.set_setup_body("".into());
+            ui.set_setup_button("".into());
+        } else {
+            ui.set_setup_title(self.android.text(&format!("setup.{key}.title")).into());
+            ui.set_setup_body(self.android.text(&format!("setup.{key}.body")).into());
+            ui.set_setup_button(
+                if declined {
+                    self.android.text("setup.retry")
+                } else {
+                    self.android.text(&format!("setup.{key}.button"))
+                }
+                .into(),
+            );
+        }
+        ui.set_setup_icon(ICONS[index as usize]);
         ui.set_setup_declined(declined);
         ui.set_setup_secondary(declined);
         ui.set_setup_page(index);
+        self.android.apply_copy(ui);
     }
 }

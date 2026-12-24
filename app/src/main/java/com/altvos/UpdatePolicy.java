@@ -11,13 +11,14 @@ import java.util.function.IntConsumer;
 
 final class UpdatePolicy {
     static final class UpdateError extends IOException {
+        private static final long serialVersionUID = 1L;
         UpdateError(String message) { super(message); }
     }
 
     static String version(String tag) throws IOException {
         String value = tag.startsWith("v") ? tag.substring(1) : tag;
         if (!value.matches("(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}"))
-            throw new UpdateError("リリースバージョンが正しくありません");
+            throw new UpdateError("update.bad_tag");
         return value;
     }
 
@@ -59,12 +60,12 @@ final class UpdatePolicy {
         for (int count; (count = input.read(buffer)) != -1;) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
             total += count;
-            if (total > size) throw new UpdateError("APKサイズがリリースと一致しません");
+            if (total > size) throw new UpdateError("update.size_mismatch");
             output.write(buffer, 0, count);
             int percent = (int) (total * 100 / size);
             if (percent != previous) progress.accept(percent);
             previous = percent;
         }
-        if (total != size) throw new UpdateError("ダウンロードが中断されました");
+        if (total != size) throw new UpdateError("update.interrupted");
     }
 }

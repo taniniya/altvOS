@@ -90,11 +90,11 @@ final class QuickControls {
 
     private void power(DeviceSettings settings) {
         if (!PowerMenuService.ready()) {
-            add("「altvOS・電源メニュー」を有効化", "", Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            add(Language.t("quick.enable_power"), "", Settings.ACTION_ACCESSIBILITY_SETTINGS);
             return;
         }
-        add("電源を切る", "", "q:3");
-        if (rebootIntent(settings) != null) add("再起動", "", "q:restart");
+        add(Language.t("control.power"), "", "q:3");
+        if (rebootIntent(settings) != null) add(Language.t("quick.reboot"), "", "q:restart");
     }
 
     private Intent inputIntent(TvInputInfo input) {
@@ -116,11 +116,11 @@ final class QuickControls {
                 if (label == null) label = input.loadLabel(host);
                 int state = manager.getInputState(input.getId());
                 add(label == null ? "HDMI" : label.toString(),
-                        state == TvInputManager.INPUT_STATE_DISCONNECTED ? "信号なし" : "",
+                        state == TvInputManager.INPUT_STATE_DISCONNECTED ? Language.t("quick.no_signal") : "",
                         "q:input:" + input.getId());
             }
         }
-        if (menu.isEmpty()) add("利用可能なHDMI入力なし", "", "");
+        if (menu.isEmpty()) add(Language.t("quick.no_hdmi"), "", "");
     }
 
     private boolean selectInput(String id) {
@@ -141,29 +141,29 @@ final class QuickControls {
                     break;
                 case 3:
                     if (panel) { power(settings); break; }
-                    add("電源メニュー", PowerMenuService.ready() ? "準備完了" : "設定する", "q:3");
-                    add("電源サービス", PowerMenuService.ready() ? "オン" : "オフ", Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    add(Language.t("quick.power_menu"), PowerMenuService.ready() ? Language.t("quick.ready") : Language.t("quick.configure"), "q:3");
+                    add(Language.t("quick.power_service"), PowerMenuService.ready() ? Language.t("on") : Language.t("off"), Settings.ACTION_ACCESSIBILITY_SETTINGS);
                     break;
                 case 4: networks(panel); break;
                 case 5:
                     NotificationManager n = host.getSystemService(NotificationManager.class);
                     int filter = n.getCurrentInterruptionFilter();
-                    String mode = filter == 1 ? "オフ" : filter == 2 ? "優先" :
-                            filter == 3 ? "サイレント" : filter == 4 ? "アラームのみ" : "不明";
-                    add("おやすみモード", mode, "");
+                    String mode = filter == 1 ? Language.t("off") : filter == 2 ? Language.t("quick.priority") :
+                            filter == 3 ? Language.t("quick.silence") : filter == 4 ? Language.t("quick.alarms") : Language.t("unknown");
+                    add(Language.t("quick.dnd"), mode, "");
                     if (n.isNotificationPolicyAccessGranted()) {
-                        add("優先通知のみ", "", "q:priority");
-                        add("altvOSの制限を解除", "", "q:normal");
-                    } else add("操作を許可", "", Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
-                    section("Androidのルール", id);
+                        add(Language.t("quick.priority_only"), "", "q:priority");
+                        add(Language.t("quick.dnd_off"), "", "q:normal");
+                    } else add(Language.t("quick.allow_control"), "", Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                    section(Language.t("quick.android_rules"), id);
                     break;
                 case 6:
-                    for (Row r : settings.list("media")) if (r.label.equals("音量")) {
-                        add("音量   − / +", r.value, r.action);
+                    for (Row r : settings.list("media")) if (r.action.equals("volume") || (r.action.isEmpty() && r.label.equals(Language.t("settings.volume")))) {
+                        add(Language.t("quick.volume_adjust"), r.value, r.action);
                     }
-                    section("音声設定", id);
+                    section(Language.t("settings.sound"), id);
                     for (AudioDeviceInfo d : host.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_OUTPUTS))
-                        add("出力", d.getProductName().toString(), "");
+                        add(Language.t("quick.output"), d.getProductName().toString(), "");
                     break;
                 case 7:
                     for (Row r : settings.list("sleep")) menu.add(r);
@@ -172,12 +172,13 @@ final class QuickControls {
                     for (Row r : settings.list("remotes")) menu.add(r);
                     BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
                     if (adapter != null) {
-                        if (Build.VERSION.SDK_INT >= 31 && !granted(Manifest.permission.BLUETOOTH_CONNECT))
-                            add("ペアリング済みを表示", "", "q:bluetooth");
+                        if (Build.VERSION.SDK_INT >= 31 && host.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                                != PackageManager.PERMISSION_GRANTED)
+                            add(Language.t("quick.show_bonded"), "", "q:bluetooth");
                         else if (adapter.isEnabled()) {
                             for (android.bluetooth.BluetoothDevice d : adapter.getBondedDevices())
-                                add("ペアリング済み", d.getName()==null ? "Bluetooth" : d.getName(), "q:8");
-                        } else add("Bluetooth", "オフ", "q:8");
+                                add(Language.t("quick.bonded"), d.getName()==null ? "Bluetooth" : d.getName(), "q:8");
+                        } else add("Bluetooth", Language.t("off"), "q:8");
                     }
                     break;
                 case 9:
@@ -185,29 +186,29 @@ final class QuickControls {
                     AccessibilityManager manager = host.getSystemService(AccessibilityManager.class);
                     for (android.accessibilityservice.AccessibilityServiceInfo service :
                             manager.getEnabledAccessibilityServiceList(-1))
-                        add(service.getResolveInfo().loadLabel(host.getPackageManager()).toString(), "オン", "q:9");
+                        add(service.getResolveInfo().loadLabel(host.getPackageManager()).toString(), Language.t("on"), "q:9");
                     break;
                 case 10:
                     if (panel) { inputs(); break; }
-                    if (host.hasParentalControls()) section("ペアレンタルコントロール", id);
-                    add("デバイス保護", host.getSystemService(android.app.KeyguardManager.class).isDeviceSecure()
-                            ? "設定済み" : "ロックなし", Settings.ACTION_SECURITY_SETTINGS);
-                    add("プライバシー", "", Settings.ACTION_PRIVACY_SETTINGS);
+                    if (host.hasParentalControls()) section(Language.t("quick.parental"), id);
+                    add(Language.t("quick.device_lock"), host.getSystemService(android.app.KeyguardManager.class).isDeviceSecure()
+                            ? Language.t("quick.lock_on") : Language.t("quick.lock_off"), Settings.ACTION_SECURITY_SETTINGS);
+                    add(Language.t("settings.privacy"), "", Settings.ACTION_PRIVACY_SETTINGS);
                     break;
                 case 11:
                     String term = query;
-                    add("アプリを検索", term, "q:search");
-                    section("Android検索", id);
+                    add(Language.t("quick.find_app"), term, "q:search");
+                    section(Language.t("quick.android_search"), id);
                     if (!term.isEmpty()) {
                         for (LauncherActivity.AppEntry a : host.installedApps())
                             if (a.info != null && a.title.toLowerCase(Locale.ROOT).contains(term.toLowerCase(Locale.ROOT)))
                                 add(a.title, "", "q:launch:" + a.packageName);
-                        if (menu.size()==2) add("一致なし", "", "");
+                        if (menu.size()==2) add(Language.t("quick.no_matches"), "", "");
                     }
                     break;
             }
-        } catch (RuntimeException unavailable) { add("データにアクセスできません", "", ""); }
-        if (menu.isEmpty()) section("Androidで開く", id);
+        } catch (RuntimeException unavailable) { add(Language.t("quick.no_data"), "", ""); }
+        if (menu.isEmpty()) section(Language.t("quick.open_android"), id);
         return menu.toArray(new Row[0]);
     }
 
@@ -216,29 +217,29 @@ final class QuickControls {
     private void networks(boolean panel) {
         WifiManager wifi = wifi();
         String name = host.network();
-        if (!target.isEmpty() && target.equals(name)) { status = "接続済み"; target = ""; }
+        if (!target.isEmpty() && target.equals(name)) { status = Language.t("connected"); target = ""; }
         if (panel) {
-            if (!name.isEmpty()) menu.add(new Row(name, "接続済み", "q:4", -1));
-        } else add("接続", host.connection(), "");
-        if (!status.isEmpty() && !(panel && status.equals("接続済み"))) add(status, "", "");
-        if (!panel) section("AndroidでWi-Fiを設定", 4);
-        if (wifi == null || !wifi.isWifiEnabled()) { add("Wi-Fi", "オフ", "q:4"); return; }
-        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            if (!name.isEmpty()) menu.add(new Row(name, Language.t("connected"), "q:4", -1));
+        } else add(Language.t("quick.connection"), host.connection(), "");
+        if (!status.isEmpty() && !(panel && status.equals(Language.t("connected")))) add(status, "", "");
+        if (!panel) section(Language.t("quick.wifi_android"), 4);
+        if (wifi == null || !wifi.isWifiEnabled()) { add("Wi-Fi", Language.t("off"), "q:4"); return; }
+        if (host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             if (panel) {
                 boolean retry = host.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION);
-                add("ネットワーク検索を許可", "", retry ? "q:wifiPermission" : "app:" + host.getPackageName());
-                section("Wi-Fi設定", 4);
+                add(Language.t("quick.allow_scan"), "", retry ? "q:wifiPermission" : "app:" + host.getPackageName());
+                section(Language.t("quick.wifi_settings"), 4);
                 return;
             }
-            add("ネットワーク検索を許可", "", "q:location");
-            add("altvOSの権限", "", "app:" + host.getPackageName());
+            add(Language.t("quick.allow_scan"), "", "q:location");
+            add(Language.t("settings.permissions"), "", "app:" + host.getPackageName());
             return;
         }
         if (Build.VERSION.SDK_INT>=28 && !host.getSystemService(LocationManager.class).isLocationEnabled()) {
-            add("位置情報を有効化", "", Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+            add(Language.t("quick.enable_location"), "", Settings.ACTION_LOCATION_SOURCE_SETTINGS);
             return;
         }
-        if (!panel) add("リストを更新", "", "q:scan");
+        if (!panel) add(Language.t("quick.refresh"), "", "q:scan");
         ArrayList<ScanResult> scans = new ArrayList<>(wifi.getScanResults());
         scans.sort((a,b) -> Integer.compare(b.level,a.level));
         HashSet<String> seen = new HashSet<>();
@@ -252,17 +253,17 @@ final class QuickControls {
             if (!seen.add(type+":"+ssid)) continue;
             String action = Build.VERSION.SDK_INT < 30 || type.equals("system") ? "q:4" : "q:join:"+type+":"+ssid;
             if (panel) {
-                menu.add(new Row(ssid, type.equals("open") ? "オープン" : "", action,
+                menu.add(new Row(ssid, type.equals("open") ? Language.t("quick.open_network") : "", action,
                         1 + WifiManager.calculateSignalLevel(scan.level, 4)));
             } else {
-                add(ssid, (ssid.equals(name) ? "接続中 " : type.equals("open") ? "オープン " : "") +
-                        scan.level + " dBm", action);
+                add(ssid, (ssid.equals(name) ? Language.t("online") + " " : type.equals("open") ? Language.t("quick.open_network") + " " : "") +
+                        Language.t("quick.dbm", scan.level), action);
             }
         }
         if (panel) {
-            add(seen.isEmpty() ? "ネットワークを検索" : "リストを更新", "", "q:refreshWifi");
-            section("Wi-Fi設定", 4);
-        } else if (seen.isEmpty()) add("表示できるネットワークなし", "", "");
+            add(seen.isEmpty() ? Language.t("quick.scan") : Language.t("quick.refresh"), "", "q:refreshWifi");
+            section(Language.t("quick.wifi_settings"), 4);
+        } else if (seen.isEmpty()) add(Language.t("quick.no_visible"), "", "");
     }
 
     boolean apply(String action) {
@@ -280,10 +281,11 @@ final class QuickControls {
                             Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION},80));
                     return true;
                 case "bluetooth":
+                    if (Build.VERSION.SDK_INT < 31) return false;
                     host.runOnUiThread(() -> host.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},81));
                     return true;
                 case "scan":
-                    status = wifi().startScan() ? "検索中" : "Androidの最新結果";
+                    status = wifi().startScan() ? Language.t("quick.scan_requested") : Language.t("quick.last_scan");
                     return true;
                 case "priority": case "normal":
                     host.getSystemService(NotificationManager.class).setInterruptionFilter(
@@ -333,15 +335,15 @@ final class QuickControls {
                 : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         if (search) { text.setText(query); text.selectAll(); }
         AlertDialog.Builder builder = new AlertDialog.Builder(host)
-                .setTitle(search ? "アプリを検索" : ssid)
-                .setNegativeButton("キャンセル", (dialog,which) -> hideKeyboard(text))
+                .setTitle(search ? Language.t("quick.find_app") : ssid)
+                .setNegativeButton(Language.t("dialog.cancel"), (dialog,which) -> hideKeyboard(text))
                 .setOnCancelListener(dialog -> hideKeyboard(text))
-                .setPositiveButton(search ? "検索" : "続ける", (dialog,which) -> {
+                .setPositiveButton(search ? Language.t("quick.find") : Language.t("dialog.continue"), (dialog,which) -> {
                     hideKeyboard(text);
                     if (search) query = text.getText().toString().trim();
                     else if (Build.VERSION.SDK_INT>=30) join(type,ssid,text.getText().toString());
                 });
-        if (open) builder.setMessage("オープンWi-Fiを追加しますか？");
+        if (open) builder.setMessage(Language.t("quick.join_open"));
         else builder.setView(text);
         AlertDialog dialog = builder.show();
         if (!open) {
@@ -358,6 +360,7 @@ final class QuickControls {
     }
 
     private void join(String type,String ssid,String password) {
+        if (Build.VERSION.SDK_INT < 30) return;
         try {
             WifiNetworkSuggestion.Builder b = new WifiNetworkSuggestion.Builder().setSsid(ssid);
             if ("psk".equals(type)) b.setWpa2Passphrase(password);
@@ -368,18 +371,19 @@ final class QuickControls {
             host.startActivityForResult(new Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
                     .putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST,list),ADD);
         } catch (IllegalArgumentException bad) {
-            Toast.makeText(host,"ネットワーク設定を確認してください",Toast.LENGTH_LONG).show();
+            Toast.makeText(host, Language.t("quick.bad_network"), Toast.LENGTH_LONG).show();
         } catch (RuntimeException unavailable) {
-            status = "Androidからネットワークに接続してください";
+            status = Language.t("quick.join_android");
         }
     }
 
     void result(int result, Intent data) {
+        if (Build.VERSION.SDK_INT < 30) return;
         ArrayList<Integer> codes = data==null ? null : data.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST);
-        if (result != Activity.RESULT_OK) { target = ""; status = "追加をキャンセルしました"; }
-        else if (codes==null || codes.isEmpty()) status = "接続を確認してください";
-        else if (codes.get(0)==Settings.ADD_WIFI_RESULT_SUCCESS) status = "ネットワークを保存しました";
-        else if (codes.get(0)==Settings.ADD_WIFI_RESULT_ALREADY_EXISTS) status = "保存済み";
-        else status = "ネットワークを追加できませんでした";
+        if (result != Activity.RESULT_OK) { target = ""; status = Language.t("quick.join_cancelled"); }
+        else if (codes==null || codes.isEmpty()) status = Language.t("quick.check_connection");
+        else if (codes.get(0)==Settings.ADD_WIFI_RESULT_SUCCESS) status = Language.t("quick.network_saved");
+        else if (codes.get(0)==Settings.ADD_WIFI_RESULT_ALREADY_EXISTS) status = Language.t("quick.already_saved");
+        else status = Language.t("quick.join_failed");
     }
 }

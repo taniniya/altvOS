@@ -38,6 +38,7 @@ type PhysicalSize = euclid::Size2D<f32, PhysicalPx>;
 type PhysicalPoint = euclid::Point2D<f32, PhysicalPx>;
 type PhysicalBorderRadius = BorderRadius<f32, PhysicalPx>;
 
+mod backdrop;
 mod cached_image;
 mod font_cache;
 mod itemrenderer;
@@ -66,8 +67,8 @@ use i_slint_core::items::{ItemRc, TextWrap};
 use itemrenderer::to_skia_rect;
 pub use skia_safe;
 #[cfg(target_os = "android")]
-pub use cached_image::borrowed_rgb565;
-pub use cached_image::{blurred_icon, into_raster_image, static_mask, static_rgba, with_raster_rgba};
+pub use cached_image::{borrowed_rgb565, RasterBuffer};
+pub use cached_image::{brush_stack, blurred_icon, into_raster_image, static_art, static_mask, static_rgba, with_raster_rgba};
 
 cfg_if::cfg_if! {
     if #[cfg(skia_backend_vulkan)] {
@@ -193,6 +194,7 @@ pub struct SkiaRenderer {
 pub struct OpaqueBackground {
     adapter: Weak<dyn WindowAdapter>,
     clip: Cell<Option<[i32; 4]>>,
+    trim: Cell<bool>,
 }
 
 #[cfg(target_os = "android")]
@@ -206,9 +208,15 @@ impl OpaqueBackground {
         let handle = Rc::new(Self {
             adapter: Rc::downgrade(&WindowInner::from_pub(window).window_adapter()),
             clip: Cell::new(None),
+            trim: Cell::new(false),
         });
         BACKGROUND.with(|slot| slot.replace(Rc::downgrade(&handle)));
         handle
+    }
+
+    /// Release scratch surfaces at a scene boundary, before the next Skia pass.
+    pub fn release_scratch(&self) {
+        self.trim.set(true);
     }
 
     pub fn clip(&self, bounds: [i32; 4]) {
@@ -566,6 +574,9 @@ impl SkiaRenderer {
         if !self.surface.borrow().as_ref().is_some_and(|s| s.detach_window()) {
             self.clear_surface();
         }
+        // Drop unlocked CPU-side filter results and glyph strikes as well.
+        // Keep the GL context, compiled programs and the visible model.
+        skia_safe::graphics::purge_all_caches();
         Ok(())
     }
 
@@ -844,6 +855,18 @@ impl SkiaRenderer {
                         callback.notify(RenderingState::BeforeRendering, &api)
                     })
                 }
+            }
+
+            #[cfg(target_os = "android")]
+            if native.as_ref().is_some_and(|bg| bg.trim.replace(false))
+                && let Some(ctx) = gr_context.as_mut()
+            {
+                // Skia owns this context. Never clear a live layer or a borrowed
+                // GL texture. Reuse driver pages before allocating the next layer.
+                ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
+                let limit = ctx.resource_cache_limit();
+                ctx.set_resource_cache_limit(limit.min(8 * 1024 * 1024));
+                ctx.set_resource_cache_limit(limit);
             }
 
             #[cfg(target_os = "android")]

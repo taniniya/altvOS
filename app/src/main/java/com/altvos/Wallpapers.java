@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
-import android.media.ExifInterface;
+import androidx.exifinterface.media.ExifInterface;
 import android.opengl.GLUtils;
 import android.widget.Toast;
 import java.io.*;
@@ -49,7 +49,7 @@ final class Wallpapers {
             try { host.startActivityForResult(intent, PICK); }
             catch (ActivityNotFoundException missing) {
                 try { host.startActivityForResult(intent.setAction(Intent.ACTION_GET_CONTENT), PICK); }
-                catch (ActivityNotFoundException ignored) { message("写真を選ぶにはファイルマネージャーをインストールしてください"); }
+                catch (ActivityNotFoundException ignored) { message(Language.t("wall.need_manager")); }
             }
         });
     }
@@ -125,7 +125,7 @@ final class Wallpapers {
             synchronized (this) {
                 importing = false;
                 if (closed) return;
-                if (count == 0) { message("選択した画像を開けませんでした"); return; }
+                if (count == 0) { message(Language.t("wall.open_failed")); return; }
                 prefs.edit().putLong("album", System.currentTimeMillis()).putInt("bank", bank).putInt("count", count).putInt("index", 0)
                         .putBoolean("local", true).putBoolean("wall", true)
                         .putLong("since", System.currentTimeMillis()).apply();
@@ -133,7 +133,7 @@ final class Wallpapers {
                 changed.set(true);
             }
             for (int i = 0; i < MAX_FILES; i++) photo(1 - bank, i).delete();
-            message("壁紙を追加しました: " + count);
+            message(Language.t("wall.added", count));
         });
     }
 
@@ -250,7 +250,7 @@ final class Wallpapers {
                 if (failed) {
                     retry = System.currentTimeMillis() + 300000;
                     advance = true;
-                    message(own ? "写真を利用できません" : "Wallhavenの壁紙を読み込めませんでした");
+                    if (!own) message(Language.t("wall.load_failed"));
                 } else {
                     SharedPreferences.Editor edit = prefs.edit();
                     if (own) edit.putInt("index", index);

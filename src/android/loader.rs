@@ -1,14 +1,13 @@
 //! One image job and at most one panel refresh, sharing a JNI worker.
 //! Only owned data crosses threads. Slint Images stay on the event loop.
 use super::{Android, Launcher, load_icon};
+pub(super) use i_slint_renderer_skia::RasterBuffer as Pixels;
 use jni::objects::GlobalRef;
-use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::sync::{Arc, mpsc};
-
-pub(super) type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 pub(super) struct Poster {
     pub title: String,
+    pub poster: String,
     pub section: String,
     pub link: String,
     pub video: String,
@@ -23,11 +22,18 @@ pub(super) enum Job {
     Panel,
     Icons(Vec<(usize, GlobalRef)>),
     Cards,
+    Neighbor,
+}
+
+pub(super) enum Neighbor {
+    Pending,
+    Ready(Option<Pixels>),
 }
 
 pub(super) enum Output {
     Icons(Vec<(usize, Option<(Pixels, [u8; 3])>)>),
     Cards(Option<Vec<Poster>>),
+    Neighbor(Neighbor),
 }
 
 struct Request {
@@ -96,6 +102,9 @@ impl Loader {
                                     (slot, load_icon(&android, &entry).ok().flatten())
                                 })
                                 .collect(),
+                        ),
+                        Job::Neighbor => Output::Neighbor(
+                            android.neighbor(epoch).unwrap_or(Neighbor::Ready(None)),
                         ),
                         Job::Cards => {
                             Output::Cards(android.cards(epoch).unwrap_or_else(|_| Some(vec![])))

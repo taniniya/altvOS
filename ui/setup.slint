@@ -64,6 +64,7 @@ component Remote inherits Rectangle {
 component Greeting inherits Rectangle {
     in property <length> u;
     in property <bool> active;
+    in property <string> ok-hint;
     property <bool> english:false;
     property <bool> draw:false;
     property <float> progress:draw ? 1 : 0;
@@ -87,7 +88,7 @@ component Greeting inherits Rectangle {
     }
     Text {
         width:root.width; y:root.height*0.91; horizontal-alignment:center;
-        text:root.english ? "Press OK to get started." : "OKを押して開始";
+        text:root.ok-hint;
         font-size:root.u*0.23; color:white; font-weight:600;
     }
 }
@@ -101,9 +102,50 @@ export component SetupScreen inherits Rectangle {
     in property <bool> secondary;
     in property <bool> declined;
     in property <bool> active;
+    in property <bool> rtl;
+    in property <string> later;
+    in property <string> skip;
+    in property <string> failed;
+    in property <string> ok-hint;
+    in property <[string]> languages;
+    in property <int> language;
     property <length> u:min(self.width/16,self.height/9);
     Image { width:root.width; height:root.height; source:@image-url("setup-mountains.png"); image-fit:cover; }
-    if root.page==11: Greeting { width:root.width; height:root.height; u:root.u; active:root.active; }
+    if root.page==11: Greeting { width:root.width; height:root.height; u:root.u; active:root.active; ok-hint:root.ok-hint; }
+    if root.page==0: Rectangle {
+        width:root.u*6.2; height:root.u*7.467;
+        x:(root.width - self.width)/2; y:(root.height - self.height)/2;
+        border-radius:root.u*0.53; clip:true;
+        Image { width:parent.width; height:parent.height; source:@image-url("setup-frost.png"); }
+        Rectangle { background:@linear-gradient(180deg,#0076acc7,#02689f8f 35%,#0066ac79 66%,#00346390); }
+        Rectangle { border-radius:parent.border-radius; border-width:root.u*0.019; border-color:#50ecff69; }
+        Text {
+            x:root.u*0.41; y:root.u*0.36; width:root.u*5.38;
+            text:root.title; font-size:root.u*0.35; font-weight:700; color:white;
+            horizontal-alignment: root.rtl ? right : left;
+        }
+        Text {
+            x:root.u*0.41; y:root.u*0.82; width:root.u*5.38;
+            text:root.body; font-size:root.u*0.22; font-weight:500; color:#f1fcff;
+            wrap:word-wrap; horizontal-alignment: root.rtl ? right : left;
+        }
+        for label[i] in root.languages: Rectangle {
+            property <bool> current: i==root.language;
+            x:root.u*0.55; y:root.u*(1.48 + i*0.60);
+            width:root.u*5.1; height:root.u*0.52; border-radius:self.height/2;
+            background: current ? #fffffff2 : #409fe581;
+            Text {
+                text:label; width:parent.width; height:parent.height;
+                horizontal-alignment:center; vertical-alignment:center;
+                font-size:root.u*0.24; font-weight: current ? 600 : 500;
+                color: current ? #151a22 : white;
+            }
+        }
+        Choice {
+            u:root.u; x:(parent.width - self.width)/2; y:root.u*6.45 - self.height/2;
+            selected:true; label:root.primary;
+        }
+    }
     if root.page>=1 && root.page<=10: Rectangle {
         width:root.u*6.2; height:root.u*7.467;
         x:(root.width - self.width)/2; y:(root.height - self.height)/2;
@@ -114,11 +156,12 @@ export component SetupScreen inherits Rectangle {
         Text {
             x:root.u*0.41; y:root.u*0.47; width:root.u*5.38;
             text:root.title; font-size:root.u*0.35; font-weight:700; color:white;
+            horizontal-alignment: root.rtl ? right : left;
         }
         Text {
             x:root.u*0.41; y:root.u*0.99; width:root.u*5.38;
             text:root.body; font-size:root.u*0.239; font-weight:500; color:#f1fcff;
-            wrap:word-wrap;
+            wrap:word-wrap; horizontal-alignment: root.rtl ? right : left;
         }
         if root.page==1: Remote {
             width:root.u*1.22; height:root.u*3.54;
@@ -132,7 +175,7 @@ export component SetupScreen inherits Rectangle {
         if root.declined: Text {
             width:parent.width; y:root.u*4.85; horizontal-alignment:center;
             font-size:root.u*0.205; color:white;
-            text:"設定できませんでした。もう一度試すか、この手順をスキップしてください。";
+            text:root.failed;
         }
         Choice {
             u:root.u; x:(parent.width - self.width)/2; y:root.u*6.13 - self.height/2;
@@ -140,7 +183,7 @@ export component SetupScreen inherits Rectangle {
         }
         Choice {
             u:root.u; x:(parent.width - self.width)/2; y:root.u*6.80 - self.height/2;
-            selected:root.secondary; label:root.page==1 ? "後で設定" : "スキップ";
+            selected:root.secondary; label:root.page==1 ? root.later : root.skip;
         }
     }
     TouchArea {}

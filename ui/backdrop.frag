@@ -24,11 +24,17 @@ vec3 backgroundAt(vec2 p) {
         p = (p - 0.5) / mix(0.76, 1., entrance) + 0.5;
         p = 1. - abs(1. - abs(p));
     }
-    vec3 rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*p.x + 0.68*p.y));
+    vec3 rgb;
+    if (scene.a > 0. && layer.x == 1.) {
+        rgb = texture(softArtwork, p).rgb;
+    } else if (scene.a == 1.) {
+        rgb = texture(artwork, p).rgb;
+    } else {
+        rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*p.x + 0.68*p.y));
+        if (scene.a > 0.) rgb = mix(rgb, texture(artwork, p).rgb, scene.a);
+    }
     if (scene.a > 0.) {
-        vec3 art = texture(artwork, p).rgb;
-        rgb = mix(rgb, art, scene.a);
-        if (layer.x > 0.) rgb = mix(rgb, texture(softArtwork, p).rgb, layer.x);
+        if (layer.x > 0. && layer.x < 1.) rgb = mix(rgb, texture(softArtwork, p).rgb, layer.x);
         rgb *= 1. - wallDim;
     }
 #ifdef VIDEO

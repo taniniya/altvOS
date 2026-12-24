@@ -15,14 +15,14 @@ fn main() {
     std::fs::write(out.join("banner.mask"), corners::tile(300, 180)).unwrap();
     println!("cargo:rerun-if-changed=src/gear.rs");
     let gear = gear::render();
-    gear.save(out.join("gear.png")).unwrap();
+    std::fs::write(out.join("gear.rgba"), gear.as_raw()).unwrap();
     let mut settings = RgbaImage::from_fn(600, 360, |x, y| {
         let g = (185 - y * 75 / 360) as u8;
         Rgba([g, g + 1, g + 3, tile[(x, y)][0]])
     });
     let small = imageops::resize(&gear, 312, 312, imageops::FilterType::Lanczos3);
     imageops::overlay(&mut settings, &small, 144, 24);
-    settings.save(out.join("settings.png")).unwrap();
+    std::fs::write(out.join("settings.rgba"), settings.as_raw()).unwrap();
     // Match blurred_icon's transparent padding and sigma at half resolution.
     let mut padded = RgbaImage::new(400, 240);
     let mut reduced = imageops::resize(&settings, 300, 180, imageops::FilterType::Lanczos3);
@@ -40,7 +40,7 @@ fn main() {
             *c = (*c as u16 * 255 / alpha).min(255) as u8;
         }
     }
-    soft.save(out.join("settings-soft.png")).unwrap();
+    std::fs::write(out.join("settings-soft.rgba"), soft.as_raw()).unwrap();
     let mut shadow = GrayImage::new(840, 600);
     imageops::replace(&mut shadow, &tile, 120, 120);
     let shadow = imageops::resize(

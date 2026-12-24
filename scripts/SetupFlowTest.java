@@ -18,6 +18,8 @@ public final class SetupFlowTest extends SetupFlow {
     public static void main(String[] args) {
         SetupFlowTest flow = new SetupFlowTest();
         flow.restore(0, false);
+        assert flow.state == LANGUAGE;
+        flow.advance(PRIMARY);
         assert flow.state == INTRO;
         flow.advance(PRIMARY);
         assert flow.state == WIFI;
@@ -54,6 +56,8 @@ public final class SetupFlowTest extends SetupFlow {
         flow.restore(flow.saved, flow.later);
         assert flow.state == CLOSED;
         flow.advance(REOPEN);
+        assert flow.state == LANGUAGE;
+        flow.advance(PRIMARY);
         assert flow.state == INTRO;
         flow.allowed.remove(HOME);
         flow.restore(HOME, false);

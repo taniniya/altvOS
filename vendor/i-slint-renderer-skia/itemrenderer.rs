@@ -227,11 +227,30 @@ impl<'a> SkiaItemRenderer<'a> {
         item: Pin<&dyn RenderImage>,
         dest_rect: PhysicalRect,
     ) {
+        let source = item.source();
+        let raster = if let i_slint_core::ImageInner::BackendStorage(storage) = <&i_slint_core::ImageInner>::from(&source) {
+            let object = vtable::VRc::borrow(storage);
+            if let Some(stack) = object.downcast::<super::backdrop::BrushStack>() {
+                let mesh = stack.mesh([dest_rect.size.width, dest_rect.size.height]);
+                let mut paint = self.default_paint().unwrap_or_default();
+                paint.set_dither(true);
+                self.canvas.draw_vertices(&mesh, skia_safe::BlendMode::Dst, &paint);
+                return;
+            }
+            object.downcast::<super::cached_image::SkiaCachedImage>()
+                .filter(|_| matches!(item.colorize(), Brush::SolidColor(_)))
+                .map(|raster| raster.image.clone())
+        } else {
+            None
+        };
         let tiling = item.tiling();
 
         // A solid SrcIn tint is linear in mask alpha. Apply it while drawing,
         // so each icon does not need a separate full-resolution colorized FBO.
-        let skia_image = self.image_cache.get_or_update_cache_entry(item_rc, || {
+        // An immutable SkImage already is a cache entry. Animated solid
+        // shadow tints change the paint only. Gradients still need their
+        // own tracked render target.
+        let skia_image = raster.or_else(|| self.image_cache.get_or_update_cache_entry(item_rc, || {
             let image = item.source();
             super::cached_image::as_skia_image(
                 image,
@@ -249,12 +268,11 @@ impl<'a> SkiaItemRenderer<'a> {
                     Some(skia_image)
                 }
             })
-        });
+        }));
 
         let Some(skia_image) = skia_image else { return };
         // The sheet's first child fills the layer with a borrowed GL texture.
         // Leave it live: cache only the controls and sample both at composite time.
-        let source = item.source();
         let borrowed = matches!(<&i_slint_core::ImageInner>::from(&source),
             i_slint_core::ImageInner::BorrowedOpenGLTexture(_));
         if let Some(size) = self.layer_size.take()
@@ -414,10 +432,20 @@ impl<'a> SkiaItemRenderer<'a> {
                     &paint,
                 );
             } else {
+                // A settled card is copied 1:1. Linear sampling on that blit
+                // softens the poster; keep it only while a transform is active.
+                let matrix = self.canvas.local_to_device_as_3x3();
+                let scale_x = matrix.scale_x().hypot(matrix.skew_y());
+                let scale_y = matrix.scale_y().hypot(matrix.skew_x());
+                let filter = if (scale_x - 1.).abs() < 0.001 && (scale_y - 1.).abs() < 0.001 {
+                    skia_safe::FilterMode::Nearest
+                } else {
+                    skia_safe::FilterMode::Linear
+                };
                 self.canvas.draw_image_with_sampling_options(
                     layer.image,
                     skia_safe::Point::default(),
-                    skia_safe::FilterMode::Linear,
+                    filter,
                     self.default_paint().as_ref(),
                 );
             }
@@ -478,7 +506,12 @@ impl<'a> SkiaItemRenderer<'a> {
             } else {
                 None
             };
-            Some(CachedLayer { origin: physical_origin.to_vector(), image, composite, transient })
+            Some(CachedLayer {
+                origin: physical_origin.to_vector(),
+                image,
+                composite,
+                transient,
+            })
         })
     }
 
@@ -837,6 +870,27 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             * self.scale_factor;
 
         if offset.x == 0. && offset.y == 0. && box_shadow.blur() == LogicalLength::zero() {
+            return;
+        }
+
+        // A changing focus shadow would otherwise allocate a new RGBA
+        // target at every scale. Draw its blurred mask into the active list.
+        #[cfg(target_os = "android")]
+        if self.current_state.alpha == 1. {
+            use i_slint_core::graphics::boxshadowcache::BoxShadowOptions;
+            let Some(opts) = BoxShadowOptions::new(self_rc, box_shadow, self.scale_factor) else {
+                return;
+            };
+            let rect = skia_safe::Rect::from_xywh(
+                offset.x, offset.y, opts.width.get(), opts.height.get(),
+            );
+            let mut paint = skia_safe::Paint::default();
+            paint.set_color(to_skia_color(&opts.color));
+            paint.set_anti_alias(true);
+            paint.set_mask_filter(skia_safe::MaskFilter::blur(
+                skia_safe::BlurStyle::Normal, opts.blur.get() / 2., None,
+            ));
+            self.canvas.draw_round_rect(rect, opts.radius.get(), opts.radius.get(), &paint);
             return;
         }
 

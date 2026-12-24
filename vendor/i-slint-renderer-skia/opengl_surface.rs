@@ -98,10 +98,16 @@ impl super::Surface for OpenGLSurface {
         let mut ctx = self.gr_context.borrow_mut();
         #[cfg(target_os = "android")]
         if self.gles3 {
-            // Borrowed wallpaper and lens textures count towards total usage,
-            // but trimming them here can only evict the grid's reusable images.
-            // Keep the normal budget until Android detaches the window.
+            // Return idle menu layers first. Ganesh's budget excludes borrowed
+            // GL textures, so let it select unlocked entries by budget directly.
+            // Restore the animation budget before the next input event.
             ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
+            let active = ctx.resource_cache_limit();
+            const IDLE: usize = 12 * 1024 * 1024;
+            if active > IDLE {
+                ctx.set_resource_cache_limit(IDLE);
+                ctx.set_resource_cache_limit(active);
+            }
             return;
         }
         const IDLE_BUDGET: usize = 8 * 1024 * 1024;

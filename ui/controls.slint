@@ -65,11 +65,15 @@ export component Controls inherits Rectangle {
     in property <image> avatar;
     in property <bool> parental;
     in property <string> network;
+    in property <string> no-network;
+    in property <string> hidden-label;
+    in property <bool> rtl;
+    in property <[string]> labels;
+    in property <string> parental-label;
     in property <length> u;
     in property <color> tint;
     callback choose(int);
 
-    property <[string]> labels:["ホーム","設定","プロフィール","電源オフ","Wi-Fi","おやすみ\nモード","オーディオ","スリープ\nタイマー","ゲームパッド","ユーザー補助",compact ? "HDMI" : parental ? "ペアレンタルコントロール" : "セキュリティ","検索"];
     property <length> edge:self.width - u*(compact ? 4.15 : 4.04);
     Text {
         text:root.clock;x:root.edge+root.u*(root.compact ? 1.42 : 0.04);y:root.u*(root.compact ? 0.515 : 0.40);height:root.u*0.31;
@@ -119,7 +123,7 @@ export component Controls inherits Rectangle {
         }
         if i!=2: Symbol {
             action:i==10 && root.compact ? 13 : i;
-            ink:i==4 && root.network!="ネットワークなし" ? (root.compact && !parent.current ? #00eaff : #009fff) : parent.ink;
+            ink:i==4 && root.network!=root.no-network ? (root.compact && !parent.current ? #00eaff : #009fff) : parent.ink;
             x:parent.is-circle || i==3 ? (parent.width - self.width)/2 : parent.unit*0.40 - self.width/2;
             y:i==3 ? parent.unit*0.34 : (parent.height - self.height)/2;
             width:parent.unit*parent.scale*(i==3 ? (root.compact ? 0.87 : 0.92) : i<3 ? (root.compact ? 0.26 : 0.235) : i==5 ? 0.2 : i==8 ? 0.50 : 0.37);
@@ -136,12 +140,12 @@ export component Controls inherits Rectangle {
             commands:i==6 ? "M4 22L12 13L20 22Z" : "M5.7 5.7L13 10.6Q14 14 10.6 13Z";
         }
         if i>=3 && i<8: Text {
-            text:label;color:parent.ink;
+            text:i==10 && root.parental && !root.compact ? root.parental-label : label;color:parent.ink;
             x:i==3 ? 0px : parent.unit*0.713;
             width:parent.width - self.x;
             y:i==3 ? parent.height*0.75 : i==4 ? parent.unit*0.15 : 0px;
             height:i==3 ? parent.unit*0.31 : i==4 ? parent.unit*0.26 : parent.height;
-            horizontal-alignment:i==3 ? center : left;vertical-alignment:center;
+            horizontal-alignment:i==3 ? center : (root.rtl ? right : left);vertical-alignment:center;
             font-size:parent.unit*0.19*parent.scale;
         }
         if i==4: Text {
@@ -151,15 +155,15 @@ export component Controls inherits Rectangle {
         }
         TouchArea {clicked=>{root.choose(i);}}
     }
-    if root.selected>=8 && root.selected<12: Text {
-        text:root.labels[root.selected];
+        if root.selected>=8 && root.selected<12: Text {
+        text:root.selected==10 && root.parental ? root.parental-label : root.labels[root.selected];
         x:root.edge;width:root.u*3.59;y:root.u*4.76;
         horizontal-alignment:center;color:white;font-size:root.u*0.19;
     }
     if root.selected>=8: Rectangle {
         x:root.edge;y:root.u*5.18;width:root.u*3.59;height:root.u*0.56;
         border-radius:self.height/2;background:root.selected==12 ? white : root.optics ? transparent : #ffffff22;
-        Text {text:"非表示のアプリ";color:root.selected==12 ? #191a19 : white;
+        Text {text:root.hidden-label;color:root.selected==12 ? #191a19 : white;
             width:parent.width;height:parent.height;horizontal-alignment:center;vertical-alignment:center;font-size:root.u*0.19;}
         TouchArea {clicked=>{root.choose(12);}}
     }

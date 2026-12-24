@@ -256,6 +256,7 @@ impl Resume {
         }
         if let Some(optics) = &mut surface.optics {
             optics.clear_sheet(&surface.gl, ui);
+            optics.drop_poster_tex(&surface.gl);
             optics.invalidate();
         }
     }
@@ -270,6 +271,7 @@ pub(super) fn install(
     let weak = ui.as_weak();
 
     let mut prepare = false;
+    let mut menu_prime_pending = true;
     let mut basic = None;
     let result = ui.window().set_rendering_notifier(move |state, api| {
         let Some(ui) = weak.upgrade() else { return };
@@ -297,10 +299,40 @@ pub(super) fn install(
             if ui.get_await_frame() {
                 ui.set_await_frame(false);
             }
+            if !ui.get_settings_title().is_empty() {
+                menu_prime_pending = true;
+            } else if ui.get_prepare_menu() {
+                if ui.get_menu_prime() < 2 {
+                    ui.set_menu_prime(ui.get_menu_prime() + 1);
+                    ui.window().request_redraw();
+                } else {
+                    ui.set_prepare_menu(false);
+                    ui.set_menu_primed(true);
+                }
+            } else if menu_prime_pending
+                && !ui.get_await_frame()
+                && ui.get_entrance() >= 1.
+                && ui.get_active()
+                && !ui.get_launching()
+            {
+                menu_prime_pending = false;
+                let weak = ui.as_weak();
+                let state = state_ref.clone();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade()
+                        && let Some(state) = state.upgrade()
+                    {
+                        state.borrow_mut().prime_menu(&ui);
+                    }
+                });
+            }
             // Advance only after painting. Slint dispatches the launch outside
             // the renderer and catches up in bounded steps after a stall.
             if ui.get_launching() {
-                if ui.get_menu_warmup() < 2 && !ui.get_settings_title().is_empty() {
+                if ui.get_menu_warmup() < 2
+                    && !ui.get_settings_title().is_empty()
+                    && !ui.get_menu_primed()
+                {
                     ui.set_menu_warmup(ui.get_menu_warmup() + 1);
                     ui.window().request_redraw();
                 }
@@ -477,17 +509,45 @@ impl Gradient {
     }
 }
 
+// Full-screen wallpaper animation has no need for the video, poster or
+// refraction branches. The Dock still samples the same live scene.
+struct WallPass {
+    shader: glow::Program,
+    mix: glow::UniformLocation,
+}
+
+impl WallPass {
+    fn new(gl: &Context) -> Option<Self> {
+        let shader = program(gl, include_str!("../../ui/wall.frag")).ok()?;
+        unsafe {
+            let Some(mix) = gl.get_uniform_location(shader, "layer") else {
+                gl.delete_program(shader);
+                return None;
+            };
+            let old = gl.get_parameter_program(glow::CURRENT_PROGRAM);
+            gl.use_program(Some(shader));
+            gl.uniform_1_i32(gl.get_uniform_location(shader, "softArtwork").as_ref(), 1);
+            gl.use_program(old);
+            Some(Self { shader, mix })
+        }
+    }
+}
+
 struct Glass {
     parked: bool,
     movie: Option<glow::Texture>,
     streaming: bool,
     serial: u32,
     optics: Option<Optics>,
-    damage: Option<damage::PanelDamage>,
+    damage: Option<damage::FrameDamage>,
     gl: Context,
     background: glow::Program,
+    playing: Option<glow::UniformLocation>,
+    transform: Option<glow::UniformLocation>,
+    wall_dim: Option<glow::UniformLocation>,
     gradient: Option<Gradient>,
     artwork: Option<Gradient>,
+    wall_pass: Option<WallPass>,
     panel: glow::UniformLocation,
     crop: glow::UniformLocation,
     scene: glow::UniformLocation,
@@ -668,13 +728,17 @@ impl Glass {
                 movie,
                 streaming: false,
                 serial: 0,
-                damage: damage::PanelDamage::new(ui),
+                damage: damage::FrameDamage::new(ui),
                 optics: Optics::new(&gl, bg)
                     .map_err(|e| eprintln!("Control glass: {e}"))
                     .ok(),
                 background: bg,
+                playing: gl.get_uniform_location(bg, "playing"),
+                transform: gl.get_uniform_location(bg, "transform"),
+                wall_dim: gl.get_uniform_location(bg, "wallDim"),
                 gradient: Gradient::new(&gl, false),
                 artwork: Gradient::new(&gl, true),
+                wall_pass: WallPass::new(&gl),
                 gl,
                 panel,
                 crop,
@@ -734,6 +798,9 @@ impl Glass {
 
     fn render(&mut self, ui: &Launcher, android: &Android) -> Result<(), String> {
         self.set_parked(false);
+        if let Some(damage) = &mut self.damage {
+            damage.begin_frame(ui);
+        }
         // Keep processing wallpaper uploads and video shutdown even under Settings.
         if ui.get_settings_opaque() && !ui.get_check_wall() && !self.streaming {
             if let Some(damage) = &mut self.damage {
@@ -862,23 +929,12 @@ impl Glass {
             gl.viewport(0, 0, w, h);
             gl.use_program(Some(self.background));
             if self.movie.is_some() {
-                gl.uniform_1_i32(
-                    gl.get_uniform_location(self.background, "playing").as_ref(),
-                    active as i32,
-                );
+                gl.uniform_1_i32(self.playing.as_ref(), active as i32);
                 if active {
-                    gl.uniform_matrix_4_f32_slice(
-                        gl.get_uniform_location(self.background, "transform")
-                            .as_ref(),
-                        false,
-                        &matrix,
-                    );
+                    gl.uniform_matrix_4_f32_slice(self.transform.as_ref(), false, &matrix);
                 }
             }
-            gl.uniform_1_f32(
-                gl.get_uniform_location(self.background, "wallDim").as_ref(),
-                scene.wall_dim,
-            );
+            gl.uniform_1_f32(self.wall_dim.as_ref(), scene.wall_dim);
             gl.uniform_1_f32(Some(&self.entrance), scene.entrance);
             gl.uniform_3_f32_slice(Some(&self.lower), &scene.lower);
             gl.uniform_4_f32_slice(Some(&self.scene), &scene.tint_art);
@@ -928,6 +984,22 @@ impl Glass {
                 );
                 gl.uniform_3_f32_slice(Some(&g.end), &scene.lower);
             }
+            if !active
+                && scene.entrance == 1.
+                && scene.tint_art[3] == 1.
+                && pass.is_none()
+                && let Some(wall) = &self.wall_pass
+            {
+                gl.use_program(Some(wall.shader));
+                let dim = scene.dimming * (187. / 255.);
+                let gain = (1. - dim) * (1. - scene.wall_dim);
+                gl.uniform_3_f32(
+                    Some(&wall.mix),
+                    gain * (1. - scene.softness),
+                    gain * scene.softness,
+                    dim / 255.,
+                );
+            }
             let clip = self
                 .damage
                 .as_mut()
@@ -944,7 +1016,6 @@ impl Glass {
                 gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR]);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
-
             gl.use_program(program);
             gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
@@ -997,6 +1068,7 @@ impl Glass {
                 scene.dimming,
                 scene.top,
             );
+            gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.uniform_4_f32(Some(&self.crop), 0., 0., 0., 0.);
         }
@@ -1016,6 +1088,9 @@ impl Glass {
                 for texture in images {
                     self.gl.delete_texture(texture);
                 }
+            }
+            if let Some(wall) = self.wall_pass {
+                self.gl.delete_program(wall.shader);
             }
             for g in self.gradient.into_iter().chain(self.artwork) {
                 self.gl.delete_program(g.shader);

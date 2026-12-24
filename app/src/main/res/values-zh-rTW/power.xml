@@ -1,0 +1,4 @@
+<resources>
+    <string name="power_label">altvOS · 電源選單</string>
+    <string name="power_description">僅在 altvOS 中按下「關機」時開啟系統電源選單。該服務不會讀取螢幕內容，也不會追蹤操作。</string>
+</resources>

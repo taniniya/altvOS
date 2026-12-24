@@ -6,6 +6,9 @@ export component AppMenu inherits Rectangle {
     in property <[string]> entries;
     in property <int> selected;
     in property <bool> restoring;
+    in property <bool> rtl;
+    in property <string> restore-label;
+    in property <string> empty-label;
     callback choose(int);
     callback close();
 
@@ -32,9 +35,10 @@ export component AppMenu inherits Rectangle {
             font-weight:600;
             overflow:elide;
             vertical-alignment:center;
+            horizontal-alignment: root.rtl ? right : left;
         }
         if root.entries.length==0: Text {
-            text:"非表示のアプリはありません";
+            text:root.empty-label;
             x:root.u*0.29;
             y:root.u*0.83;
             color:#ffffffbb;
@@ -51,19 +55,20 @@ export component AppMenu inherits Rectangle {
             border-radius:root.u*0.17;
             background: current ? #fafbff : #ffffff0f;
             Text {
-                x:root.u*0.16;
-                width:parent.width - self.x*2 - (parent.current && root.restoring ? root.u*1.35 : 0px);
+                x: root.rtl && parent.current && root.restoring ? root.u*1.51 : root.u*0.16;
+                width:parent.width - root.u*0.32 - (parent.current && root.restoring ? root.u*1.35 : 0px);
                 text:root.entries[parent.position];
                 color:parent.current ? #151821 : #fffe;
                 font-size:root.u*0.245;
                 font-weight:500;
                 overflow:elide;
                 vertical-alignment:center;
+                horizontal-alignment: root.rtl ? right : left;
             }
             if root.restoring && current: Text {
-                text:"戻す";
+                text:root.restore-label;
                 color:#454e62;
-                x:parent.width - self.width - root.u*0.16;
+                x: root.rtl ? root.u*0.16 : parent.width - self.width - root.u*0.16;
                 width:self.preferred-width;
                 font-size:root.u*0.21;
                 vertical-alignment:center;

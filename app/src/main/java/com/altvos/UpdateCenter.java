@@ -77,12 +77,12 @@ final class UpdateCenter {
 
     private AlertDialog.Builder panel(String message) {
         if (dialog != null) dialog.dismiss();
-        return new AlertDialog.Builder(host).setTitle("altvOSアップデート").setMessage(message);
+        return new AlertDialog.Builder(host).setTitle(Language.t("update.title")).setMessage(message);
     }
 
     private void failure(String message) {
-        dialog = panel(message).setPositiveButton("再試行", (d, i) -> check())
-                .setNegativeButton("閉じる", null).show();
+        dialog = panel(message).setPositiveButton(Language.t("update.retry"), (d, i) -> check())
+                .setNegativeButton(Language.t("dialog.close"), null).show();
     }
 
     private void cancel() {
@@ -93,7 +93,7 @@ final class UpdateCenter {
 
     private void start(String message, Runnable task) {
         cancel();
-        dialog = panel(message).setNegativeButton("キャンセル", (d, i) -> cancel())
+        dialog = panel(message).setNegativeButton(Language.t("dialog.cancel"), (d, i) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();
         worker = new Thread(task, "altvos-update");
         worker.start();
@@ -117,32 +117,37 @@ final class UpdateCenter {
     void check() {
         if (!active || installing || awaitingAccess != null) return;
         prefs.edit().remove("pending").apply();
-        start("GitHubで更新を確認中…", () -> {
+        start(Language.t("update.checking"), () -> {
             try {
                 String current = installed();
                 GithubRelease release = new GithubRelease(GithubRelease.latest());
                 if (UpdatePolicy.newer(release.version, current)) finish(() -> offer(release, current));
-                else finish(() -> dialog = panel("最新のaltvOSがインストールされています " + current)
-                        .setPositiveButton("閉じる", null).show());
+                else finish(() -> dialog = panel(Language.t("update.current", current))
+                        .setPositiveButton(Language.t("dialog.close"), null).show());
             } catch (Exception error) { report(error); }
         });
     }
 
     private void report(Exception error) {
-        String reason = error instanceof UpdatePolicy.UpdateError ? error.getMessage()
-                : "更新を取得できませんでした。ネットワークと空き容量を確認してください。";
+        String reason;
+        if (error instanceof UpdatePolicy.UpdateError) {
+            String key = error.getMessage();
+            reason = key != null && key.startsWith("update.http:")
+                    ? Language.t("update.http", key.substring(12))
+                    : Language.t(key == null ? "update.fetch_failed" : key);
+        } else reason = Language.t("update.fetch_failed");
         finish(() -> failure(reason));
     }
 
     private void offer(GithubRelease release, String current) {
-        String versions = "現在 " + current + "    →    利用可能 " + release.version;
+        String versions = Language.t("update.versions", current, release.version);
         if (release.size <= 0) {
-            failure(versions + "\n\nこのデバイス用のAPKがリリースにありません。");
+            failure(versions + "\n\n" + Language.t("update.no_apk"));
             return;
         }
-        dialog = panel(versions + "\n\n" + (release.notes.isEmpty() ? "変更内容の説明はありません。" : release.notes))
-                .setPositiveButton("更新する", (d, i) -> authorize(release))
-                .setNegativeButton("後で", null).show();
+        dialog = panel(versions + "\n\n" + (release.notes.isEmpty() ? Language.t("update.no_notes") : release.notes))
+                .setPositiveButton(Language.t("update.install"), (d, i) -> authorize(release))
+                .setNegativeButton(Language.t("update.later"), null).show();
     }
 
     private void authorize(GithubRelease release) {
@@ -150,8 +155,8 @@ final class UpdateCenter {
             download(release);
             return;
         }
-        dialog = panel("Android設定でaltvOSからのアプリのインストールを許可してください。戻るとダウンロードが始まります。")
-                .setPositiveButton("設定", (d, i) -> {
+        dialog = panel(Language.t("update.need_access"))
+                .setPositiveButton(Language.t("dialog.settings"), (d, i) -> {
                     awaitingAccess = release;
                     try {
                         host.startActivityForResult(Build.VERSION.SDK_INT >= 26
@@ -160,13 +165,13 @@ final class UpdateCenter {
                                 : new Intent(Settings.ACTION_SECURITY_SETTINGS), ACCESS);
                     } catch (RuntimeException unavailable) {
                         awaitingAccess = null;
-                        failure("Androidのセキュリティ設定を開き、altvOSからのインストールを許可してください。");
+                        failure(Language.t("update.open_security"));
                     }
-                }).setNegativeButton("後で", null).show();
+                }).setNegativeButton(Language.t("update.later"), null).show();
     }
 
     private void download(GithubRelease release) {
-        start("altvOSをダウンロード中 " + release.version + " · 0%", () -> {
+        start(Language.t("update.downloading", release.version, 0), () -> {
             Thread source = Thread.currentThread();
             File temp = null;
             try {
@@ -177,8 +182,8 @@ final class UpdateCenter {
                 if (stale != null) for (File file : stale) file.delete();
                 temp = File.createTempFile("update-", ".apk", host.getCacheDir());
                 release.download(host, temp, percent -> host.runOnUiThread(() -> {
-                    if (worker == source) dialog.setMessage(percent == 100 ? "APKを確認中…"
-                            : "altvOSをダウンロード中 " + release.version + " · " + percent + "%");
+                    if (worker == source) dialog.setMessage(percent == 100 ? Language.t("update.verifying")
+                            : Language.t("update.downloading", release.version, percent));
                 }));
                 File verified = temp;
                 host.runOnUiThread(() -> {
@@ -188,7 +193,7 @@ final class UpdateCenter {
                     if (verified.renameTo(UpdateProvider.apk(host))) foreground(this::install);
                     else {
                         verified.delete();
-                        foreground(() -> failure("APKを保存できませんでした"));
+                        foreground(() -> failure(Language.t("update.save_failed")));
                     }
                 });
             } catch (Exception error) {
@@ -207,7 +212,7 @@ final class UpdateCenter {
         } catch (RuntimeException error) {
             installing = false;
             UpdateProvider.apk(host).delete();
-            failure("Androidのインストーラーを開けませんでした");
+            failure(Language.t("update.installer_failed"));
         }
     }
 
@@ -217,13 +222,13 @@ final class UpdateCenter {
             awaitingAccess = null;
             foreground(() -> {
                 if ((Build.VERSION.SDK_INT < 26 || host.getPackageManager().canRequestPackageInstalls())) download(release);
-                else failure("AndroidがaltvOSからのインストールを許可しませんでした");
+                else failure(Language.t("update.denied"));
             });
         } else if (request == INSTALL) {
             installing = false;
             UpdateProvider.apk(host).delete();
             if (result != Activity.RESULT_OK)
-                foreground(() -> failure("インストールがキャンセルされたか、Androidに拒否されました"));
+                foreground(() -> failure(Language.t("update.cancelled")));
         }
     }
 }

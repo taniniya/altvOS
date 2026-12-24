@@ -9,6 +9,7 @@ component SettingsList inherits Rectangle {
     in property <bool> pressed;
     in property <bool> show-focus:true;
     in property <string> section;
+    in property <bool> rtl;
     in property <length> shift;
     property <bool> interval:section=="interval";
     x:root.u*(section=="root" ? 8.86 : 8.99) + shift;
@@ -22,7 +23,7 @@ component SettingsList inherits Rectangle {
         property <bool> current:root.show-focus && i==root.selected;
         property <float> press-level:self.current && root.pressed ? 1 : 0;
         animate press-level {duration:75ms;easing:ease-out;}
-        property <bool> checked:root.interval && row.value=="✓";
+        property <bool> checked:(root.interval || root.section=="language") && row.value=="✓";
         width:root.u*6.48; height:root.u*0.55;
         x:(parent.width - self.width)/2;
         y:root.u*0.39 + i*parent.pitch - parent.scroll-offset - self.height/2;
@@ -42,29 +43,31 @@ component SettingsList inherits Rectangle {
             background:#ffffff.with-alpha(0.23 + 0.77 * parent.focus-level);
         }
         property <bool> arrow:(row.action!="" && row.value=="" && (!root.interval || row.action=="write" || row.action=="android.settings.DISPLAY_SETTINGS")) || row.action=="page:interval"
-            || row.action=="sleepSettings" || row.action=="timeout:restore";
+            || row.action=="page:language" || row.action=="sleepSettings" || row.action=="timeout:restore";
         Text {
-            x:root.u*0.26;y:0px;width:parent.width - root.u*0.68 - value.width;
+            x:root.rtl ? value.width + root.u*0.42 : root.u*0.26; y:0px;
+            width:parent.width - root.u*0.68 - value.width;
             height:parent.height;vertical-alignment:center;
             text:row.label;color:parent.ink;font-size:root.u*0.317;
             font-weight:600;overflow:elide;
+            horizontal-alignment: root.rtl ? right : left;
         }
         value := Text {
             width:min(root.u*3.4,self.preferred-width);height:parent.height;
-            x:parent.width - self.width - root.u*(parent.arrow ? 0.57 : 0.26); y:0px;
-            text:parent.checked ? "" : row.value; horizontal-alignment:right;vertical-alignment:center;
+            x:root.rtl ? root.u*(parent.arrow ? 0.57 : 0.26) : parent.width - self.width - root.u*(parent.arrow ? 0.57 : 0.26); y:0px;
+            text:parent.checked ? "" : row.value; horizontal-alignment: root.rtl ? left : right; vertical-alignment:center;
             color:parent.bright ? #394f5b : #ffffffbb;font-size:root.u*0.272;overflow:elide;
         }
         if self.checked: Path {
-            x:parent.width - root.u*0.53; y:(parent.height - self.height)/2;
+            x:root.rtl ? root.u*0.26 : parent.width - root.u*0.53; y:(parent.height - self.height)/2;
             width:root.u*0.27; height:self.width;
             viewbox-width:20;viewbox-height:20;commands:"M1 10L8 18L19 1";
             stroke:parent.ink; stroke-width:root.u*0.035;
         }
         if self.arrow: Path {
-            x:parent.width - root.u*0.42;y:(parent.height - self.height)/2;
+            x:root.rtl ? root.u*0.28 : parent.width - root.u*0.42;y:(parent.height - self.height)/2;
             width:root.u*0.136;height:root.u*0.245;
-            viewbox-width:10;viewbox-height:18;commands:"M1 1L9 9L1 17";
+            viewbox-width:10;viewbox-height:18;commands: root.rtl ? "M9 1L1 9L9 17" : "M1 1L9 9L1 17";
             stroke:parent.bright ? #40535e : #ffffff88;stroke-width:root.u*0.032;
         }
     }
@@ -77,9 +80,16 @@ export component Preferences inherits Rectangle {
     in property <[SettingRow]> rows;
     in property <int> selected;
     in property <bool> pressed;
+    in property <bool> rtl;
+    in property <string> volume-hint;
+    in property <string> sleep-hint;
+    in property <string> sleep-more;
     property <bool> interval: section=="interval";
     callback choose(int);
     in property <SettingsPage> previous;
+    in property <image> gear-art;
+    in property <image> backdrop;
+    in property <bool> interactive: true;
     in property <bool> back;
     in property <float> progress;
     callback navigate(int);
@@ -91,12 +101,7 @@ export component Preferences inherits Rectangle {
         let v = clamp((value - low)/(high - low),0,1);
         return v*v*(3 - 2*v);
     }
-    Rectangle {
-        cache-rendering-hint:true;
-        background:@linear-gradient(170deg, #536670, #54565a 49%, #302e2c);
-        Rectangle {background:@linear-gradient(100deg, #35576155, #0000 51%, #ab7a8240);}
-        Rectangle {background:@linear-gradient(23deg, #72532d50, #0000 47%);}
-    }
+    Image { width:root.width; height:root.height; image-fit:fill; source:root.backdrop; }
     if root.progress<1: Text {
         text:root.previous.title; y:root.u*0.52; width:root.width; horizontal-alignment:center;
         font-size:root.u*0.49; font-weight:700; color:#ffffffbf;
@@ -117,7 +122,7 @@ export component Preferences inherits Rectangle {
             horizontal-alignment:center; vertical-alignment:center;color:#455054;
         }
         if root.category=="page:system": Image {
-            source:@image-url("gear.png"); width:root.u*3.1; height:self.width;
+            source:root.gear-art; width:root.u*3.1; height:self.width;
         }
         if !root.interval && root.category!="page:general" && root.category!="page:system" && root.category!="page:about": Path {
             width:root.u*2.42;height:self.width;
@@ -139,30 +144,30 @@ export component Preferences inherits Rectangle {
     }
     if root.interval || root.rows[root.selected].action=="page:interval": Text {
         x:root.u*0.93; y:root.u*7.1; width:root.u*7.42;
-        text:"選んだ時間操作がないと画面が消えます。端末のスリープタイマーとは別に動作します。"
-            + (root.interval ? " 画面が長く点いているほど、消費電力が増えます。" : "");
+        text:root.sleep-hint + (root.interval ? root.sleep-more : "");
         color:#fffaf0; horizontal-alignment:center; wrap:word-wrap;
         font-size:root.u*0.238; font-weight:500;
     }
     if root.rows[root.selected].action=="volume": Text {
         x:root.u*0.4;y:root.u*6.9;width:root.u*8;
-        text:"音量は左右キーで変更できます";
+        text:root.volume-hint;
         color:#fffb;horizontal-alignment:center;font-size:root.u*0.235;
     }
     if root.progress<0.66: SettingsList {
         u:root.u; rows:root.previous.rows; selected:root.previous.selected;
-        section:root.previous.section; opacity:1 - root.blend;
+        section:root.previous.section; rtl:root.rtl; opacity:1 - root.blend;
         shift:root.u*(root.back ? 2 : -1)*(1 - root.remaining);
         cache-rendering-hint:true;
     }
     list := SettingsList {
         u:root.u; rows:root.rows; selected:root.selected; pressed:root.pressed;
-        section:root.section; opacity:root.blend;
+        section:root.section; rtl:root.rtl; opacity:root.blend;
         shift:root.u*(root.back ? -1 : 2)*root.remaining;
         show-focus:root.progress>=0.84;
         cache-rendering-hint:root.progress<0.84;
     }
     TouchArea {
+        enabled: root.interactive;
         property <length> dx:self.mouse-x - self.pressed-x;
         property <length> dy:self.mouse-y - self.pressed-y;
         property <bool> dragging;

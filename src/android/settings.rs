@@ -66,6 +66,24 @@ impl Android {
 }
 
 impl State {
+    pub(super) fn relocalize(&mut self, ui: &Launcher) {
+        self.android.apply_copy(ui);
+        if self.visible && ui.get_copy_language() != self.shelf_language.as_str() {
+            self.sync_focus_inner(ui, true);
+        }
+        for page in &mut self.settings.stack {
+            page.title = self.android.settings_title(&page.id);
+        }
+        if !self.settings.stack.is_empty() {
+            self.show_page(ui, ui.get_setting_index());
+        }
+        if ui.get_quick() >= 0 {
+            self.refresh_quick(ui);
+        }
+        ui.set_clock(self.android.caption("clockText").unwrap_or_default().into());
+        self.loader.refresh_panel(ui);
+    }
+
     pub(super) fn refresh_quick(&self, ui: &Launcher) {
         if ui.get_quick() < 0 {
             return;
@@ -107,11 +125,33 @@ impl State {
         );
     }
 
+    pub(super) fn prime_menu(&mut self, ui: &Launcher) {
+        if !ui.get_settings_title().is_empty() || ui.get_prepare_menu() || ui.get_menu_primed() {
+            return;
+        }
+        match self.android.settings_rows("root") {
+            Ok(rows) if !rows.is_empty() => {
+                ui.set_menu_prime_title(self.android.settings_title("root").into());
+                ui.set_section("root".into());
+                ui.set_settings_rows(ModelRc::new(VecModel::from(rows)));
+                ui.set_setting_index(0);
+                ui.set_menu_prime(0);
+                ui.set_prepare_menu(true);
+                ui.window().request_redraw();
+            }
+            _ => ui.set_menu_primed(true),
+        }
+    }
+
     pub(super) fn open_settings(&mut self, ui: &Launcher) {
         ui.set_panel(-1);
+        ui.set_prepare_menu(false);
+        if ui.get_menu_primed() {
+            ui.set_menu_warmup(2);
+        }
         self.settings.stack = vec![Page {
             id: "root".into(),
-            title: "設定".into(),
+            title: self.android.settings_title("root"),
             selected: 0,
         }];
         self.show_page(ui, 0);
@@ -130,7 +170,7 @@ impl State {
                 }
                 ui.set_settings_title(page.title.as_str().into());
                 ui.set_section(page.id.as_str().into());
-                let selected = if selected < 0 && page.id == "interval" {
+                let selected = if selected < 0 && (page.id == "interval" || page.id == "language") {
                     rows.iter().position(|row| row.value == "✓").unwrap_or(0) as i32
                 } else {
                     selected
@@ -138,7 +178,7 @@ impl State {
                 ui.set_settings_rows(ModelRc::new(VecModel::from(rows)));
                 ui.set_setting_index(selected.clamp(0, last));
             }
-            _ => ui.set_message("Android設定を取得できませんでした".into()),
+            _ => ui.set_message(self.android.text("error.settings").into()),
         }
     }
 
@@ -151,6 +191,7 @@ impl State {
             } else {
                 ui.set_settings_title("".into());
                 ui.set_settings_rows(ModelRc::default());
+                ui.set_prepare_menu(false);
                 self.prepare_shelf(ui);
                 self.sync_focus_inner(ui, true);
             }
@@ -202,17 +243,21 @@ impl State {
                 })
                 .unwrap_or(false);
             if !ok {
-                ui.set_message("この端末では使えない操作です".into());
+                ui.set_message(self.android.text("error.unavailable").into());
             } else if row.action.starts_with("timeout:") && ui.get_section() == "interval" {
                 self.setting(ui, -1, 0);
             } else if row.action.starts_with("toggle:")
                 || row.action.starts_with("wall:")
                 || row.action.starts_with("timeout:")
+                || row.action.starts_with("language:")
                 || (row.action == "volume" && direction != 0)
             {
                 self.android.preferences(ui);
                 if row.action == "toggle:photo" {
                     self.android.avatar(ui);
+                }
+                if row.action.starts_with("language:") {
+                    self.relocalize(ui);
                 }
                 self.show_page(ui, index);
             }

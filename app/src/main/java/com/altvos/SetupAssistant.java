@@ -62,7 +62,7 @@ final class SetupAssistant extends SetupFlow {
                         || granted(Manifest.permission.BLUETOOTH_CONNECT);
                 case TV: return granted(LauncherActivity.TV_LISTINGS)
                         || host.getPackageManager().resolveContentProvider("android.media.tv", 0) == null;
-                case PHOTO: return granted(Manifest.permission.READ_CONTACTS);
+                case PHOTO: return host.profile.enabled() || host.profile.local();
                 case WRITE: return Settings.System.canWrite(host);
                 case QUIET: return host.getSystemService(NotificationManager.class)
                         .isNotificationPolicyAccessGranted();
@@ -84,16 +84,18 @@ final class SetupAssistant extends SetupFlow {
                         Manifest.permission.ACCESS_FINE_LOCATION}, REQUEST);
                 break;
             case BLUETOOTH:
-                host.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQUEST);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    host.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQUEST);
+                } else {
+                    result();
+                }
                 break;
             case TV:
                 prefs.edit().putBoolean("listingsAsked", true).apply();
                 host.requestPermissions(new String[]{LauncherActivity.TV_LISTINGS}, REQUEST);
                 break;
             case PHOTO:
-                // Explicit opt-in survives a process restart during the permission dialog.
-                prefs.edit().putBoolean("photo", true).apply();
-                host.requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, REQUEST);
+                host.profile.choose(this::result);
                 break;
             case WRITE:
                 host.startActivityForResult(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, app), REQUEST);

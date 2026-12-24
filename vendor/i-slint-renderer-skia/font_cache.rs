@@ -13,6 +13,8 @@ const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
 pub struct FontCache {
     font_mgr: std::cell::OnceCell<skia_safe::FontMgr>,
+    #[cfg(target_os = "android")]
+    emoji: std::cell::OnceCell<Option<skia_safe::Typeface>>,
     // Use HashedBlob in key to keep strong reference to font data blob,
     // preventing eviction from fontique's shared cache (see commit 30a03cf).
     // The u64 is a hash of variation settings (0 for base typefaces).
@@ -21,7 +23,12 @@ pub struct FontCache {
 
 impl Default for FontCache {
     fn default() -> Self {
-        Self { font_mgr: Default::default(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
+        Self {
+            font_mgr: Default::default(),
+            #[cfg(target_os = "android")]
+            emoji: Default::default(),
+            fonts: CLruCache::new(FONT_CACHE_CAPACITY),
+        }
     }
 }
 
@@ -31,7 +38,19 @@ impl FontCache {
     // Keep the faces, release mappings for unrelated Android fonts at idle.
     #[cfg(target_os = "android")]
     pub(crate) fn release_manager(&mut self) {
-        self.font_mgr.take();
+        if self.font_mgr.get().is_some() {
+            let _ = self.system_emoji();
+            self.font_mgr.take();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn system_emoji(&self) -> Option<&skia_safe::Typeface> {
+        self.emoji.get_or_init(|| {
+            self.font_mgr.get_or_init(skia_safe::FontMgr::new).match_family_style_character(
+                "sans-serif", skia_safe::FontStyle::normal(), &["und-Zsye"], 0x1f600,
+            )
+        }).as_ref()
     }
 
     pub fn font_with_variations(
@@ -85,6 +104,25 @@ impl FontCache {
     }
 
     fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
+        // new_from_data copies the complete file into a SkStream. Android
+        // already maps the colour emoji font. Only reuse the system face when
+        // its SFNT identity and glyph mapping match the face chosen by Parley.
+        #[cfg(target_os = "android")]
+        if let Ok(source) = i_slint_common::sharedfontique::skrifa::FontRef::from_index(
+                font.data.as_ref(), font.index,
+            )
+            && source.table_data(i_slint_common::sharedfontique::skrifa::Tag::new(b"CBDT")).is_some()
+            && let Some(face) = self.system_emoji()
+            && [b"head", b"maxp", b"cmap"].iter().all(|tag| {
+                let Some(table) = source.table_data(i_slint_common::sharedfontique::skrifa::Tag::new(*tag)) else {
+                    return false;
+                };
+                face.copy_table_data(u32::from_be_bytes(**tag))
+                    .is_some_and(|data| data.as_bytes() == table.as_bytes())
+            })
+        {
+            return Some(face.clone());
+        }
         let manager = self.font_mgr.get_or_init(skia_safe::FontMgr::new);
         let typeface = manager.new_from_data(
             font.data.as_ref(),

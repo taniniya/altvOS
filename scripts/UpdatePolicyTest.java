@@ -13,6 +13,10 @@ public final class UpdatePolicyTest {
     private interface RunnableIO { void run() throws IOException; }
 
     public static void main(String[] args) throws IOException {
+        assert UpdatePolicy.newer("v0.4.3", "0.4.0");
+        assert "altvOS-armeabi-v7a-0.4.3-release.apk".equals(UpdatePolicy.select(
+                Set.of("altvOS-armeabi-v7a-0.4.3-release.apk", "altvOS-universal-0.4.3-release.apk",
+                       "app-universal-release.apk"), new String[]{"armeabi-v7a"}, "0.4.3"));
         assert UpdatePolicy.newer("v0.10.0", "0.9.9");
         assert UpdatePolicy.newer("1.0.0", "0.99.99");
         assert !UpdatePolicy.newer("v0.2.0", "0.2.0");

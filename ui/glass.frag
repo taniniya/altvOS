@@ -9,6 +9,12 @@ vec4 dockGlass() {
     const float r = (184. * 0.24 + 23.) / 230.;
     const float n = 2.32;
     vec2 side = min(uv, 1. - uv) * vec2(panel.x, 1.);
+    // Inside the straight section there is no refraction or highlight.
+    // Keep the same transmission, alpha and background coordinates.
+    if (side.x >= r && side.y >= .145) {
+        return liquidGlass(backgroundAt(crop.xy + uv * crop.zw),
+                           vec2(0.), side.y, 0., 1., 0., 0., 0.);
+    }
     vec2 q = max(1. - side / r, 0.);
     float d = min(side.x, side.y);
     vec2 normal = side.x < side.y ? vec2(1.,0.) : vec2(0.,1.);

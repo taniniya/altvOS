@@ -30,6 +30,12 @@ altvOS replaces the home screen on your TV or streaming device. You keep Android
 
 altvOS is a native Android app with a user interface built using Rust and Slint.
 
+## First-time setup
+
+Choose Russian, English, Arabic, Simplified Chinese or Traditional Chinese during setup or under **Settings → General → altvOS Language**. Press Back to defer setup. You can reopen the assistant under **Settings → System**.
+
+A profile photo is optional. On supported devices, select a Google account in the Android chooser. altvOS downloads the photo and caches it on the device. Turning the photo off in **Appearance** clears the copy. A previous local profile selection does not authorize Google access. To change the source, turn off the previous photo, then choose an account.
+
 ## Screenshots
 
 <a href="docs/screenshots/home.png"><img width="100%" src="docs/screenshots/home.png" alt="Home screen"></a>

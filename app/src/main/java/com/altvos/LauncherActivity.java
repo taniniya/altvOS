@@ -5,7 +5,6 @@ import android.app.NativeActivity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.IntentFilter;
-import android.provider.ContactsContract;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.text.format.DateFormat;
@@ -27,6 +26,7 @@ public final class LauncherActivity extends NativeActivity {
 
 
     private SetupAssistant setup;
+    ProfilePhoto profile;
 
     public int setupAction(int command) {
         if (command >= 0) {
@@ -34,6 +34,31 @@ public final class LauncherActivity extends NativeActivity {
             runOnUiThread(() -> setup.action(command));
         }
         return setup.state;
+    }
+
+    public String text(String key) { return Language.t(key); }
+    public boolean rtl() { return Language.rtl(); }
+    public String languageCode() { return Language.current(); }
+    public int languageIndex() { return Language.indexOf(Language.preference()); }
+    public String[] languageChoices() {
+        String[] labels = new String[Language.CODES.length + 1];
+        for (int i = 0; i < labels.length; i++) labels[i] = Language.labelAt(i);
+        return labels;
+    }
+    public void previewLanguage(int index) {
+        Language.choose(Language.codeAt(index), java.util.Locale.getDefault());
+        saveLanguage();
+    }
+    public void saveLanguage() {
+        getPreferences(MODE_PRIVATE).edit().putString("language", Language.preference()).apply();
+    }
+    public String settingsTitle(String page) {
+        if (page == null || page.equals("root")) return Language.t("settings");
+        if (page.equals("interval")) return Language.t("settings.screen_off");
+        if (page.equals("language")) return Language.t("settings.language");
+        String key = "settings." + page;
+        String title = Language.t(key);
+        return title.equals(key) ? Language.t("settings") : title;
     }
 
     final UpdateCenter updates = new UpdateCenter(this);
@@ -71,6 +96,7 @@ public final class LauncherActivity extends NativeActivity {
         super.onActivityResult(request, result, data);
         if (request == Wallpapers.PICK && result == RESULT_OK && data != null) walls.result(data);
         if (request == SetupAssistant.REQUEST) setup.result();
+        if (request == ProfilePhoto.CHOOSE) profile.selected(result, data);
         updates.result(request, result);
         if (request == QuickControls.ADD) quick.result(result, data);
     }
@@ -87,7 +113,7 @@ public final class LauncherActivity extends NativeActivity {
 
         AppEntry() {
             packageName = "com.altvos.settings";
-            title = "設定";
+            title = Language.t("settings");
             activityName = category = "";
             info = null;
             revision = 0;
@@ -103,8 +129,26 @@ public final class LauncherActivity extends NativeActivity {
         }
     }
 
-    // Called on the Rust UI thread. PackageManager queries do not require the Android UI thread.
+    // Resolve labels and query both intent categories while NativeActivity
+    // loads the renderer. Only the first catalogue may consume this snapshot.
+    private volatile java.util.concurrent.FutureTask<AppEntry[]> firstCatalogue;
+
     public AppEntry[] installedApps() {
+        java.util.concurrent.FutureTask<AppEntry[]> first = firstCatalogue;
+        if (first != null) {
+            firstCatalogue = null;
+            try {
+                return first.get();
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException failed) {
+                // Retry a transient PackageManager failure on the normal path.
+            }
+        }
+        return queryApps();
+    }
+
+    private AppEntry[] queryApps() {
         PackageManager manager = getPackageManager();
         Map<String, AppEntry> apps = new LinkedHashMap<>();
         collectApps(manager, Intent.CATEGORY_LEANBACK_LAUNCHER, apps);
@@ -202,8 +246,12 @@ public final class LauncherActivity extends NativeActivity {
     @Override protected void onCreate(android.os.Bundle state) {
         // The launcher canvas has no editor. Text entry uses separate dialog windows.
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
-        setup = new SetupAssistant(this);
+        Language.load(getPreferences(MODE_PRIVATE).getString("language", Language.AUTO), java.util.Locale.getDefault());
         walls = new Wallpapers(this);
+        profile = new ProfilePhoto(this);
+        setup = new SetupAssistant(this);
+        firstCatalogue = new java.util.concurrent.FutureTask<>(this::queryApps);
+        new Thread(firstCatalogue, "altvos-catalogue").start();
         super.onCreate(state);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_DREAMING_STARTED);
@@ -216,16 +264,16 @@ public final class LauncherActivity extends NativeActivity {
     }
 
     public String dateText() {
-        return new java.text.SimpleDateFormat("d MMMM", java.util.Locale.getDefault()).format(new Date());
+        return new java.text.SimpleDateFormat("d MMMM", Language.locale()).format(new Date());
     }
 
     public String connection() {
         ConnectivityManager manager = getSystemService(ConnectivityManager.class);
         NetworkCapabilities caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
-        if (caps == null) return "ネットワークなし";
+        if (caps == null) return Language.t("no_network");
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
         String ssid = network();
-        return ssid.isEmpty() ? "接続中" : ssid;
+        return ssid.isEmpty() ? Language.t("online") : ssid;
     }
 
     public boolean hasParentalControls() {
@@ -239,10 +287,10 @@ public final class LauncherActivity extends NativeActivity {
                 case 3:
                     if (!PowerMenuService.showMenu()) {
                         runOnUiThread(() -> new android.app.AlertDialog.Builder(this)
-                                .setTitle("電源メニュー")
-                                .setMessage("システムメニューを使うには、Androidのユーザー補助で「altvOS・電源メニュー」を有効にしてください。リモコンの電源ボタンも使えます。")
-                                .setNegativeButton("キャンセル", null)
-                                .setPositiveButton("設定を開く", (dialog, button) ->
+                                .setTitle(Language.t("power.title"))
+                                .setMessage(Language.t("power.message"))
+                                .setNegativeButton(Language.t("dialog.cancel"), null)
+                                .setPositiveButton(Language.t("power.open"), (dialog, button) ->
                                         settings().apply(Settings.ACTION_ACCESSIBILITY_SETTINGS, 0))
                                 .show());
                     }
@@ -267,24 +315,12 @@ public final class LauncherActivity extends NativeActivity {
         } catch (RuntimeException unavailable) { return false; }
     }
 
-    // Only the local "Me" photo, and only after explicit opt-in.
     public int[] profilePhoto() {
-        if (!getPreferences(MODE_PRIVATE).getBoolean("photo", false)
-                || checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
-            return null;
-        try (java.io.InputStream stream = ContactsContract.Contacts.openContactPhotoInputStream(
-                getContentResolver(), ContactsContract.Profile.CONTENT_URI)) {
-            if (stream == null) return null;
-            Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(stream);
-            if (bitmap == null) return null;
-            int[] pixels = new int[96 * 96];
-            Bitmap.createScaledBitmap(bitmap, 96, 96, true).getPixels(pixels, 0, 96, 0, 0, 96, 96);
-            return pixels;
-        } catch (java.io.IOException | RuntimeException unavailable) { return null; }
+        return profile.pixels();
     }
 
-    public void requestPhoto() {
-        runOnUiThread(() -> requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS}, 71));
+    public boolean photoChanged() {
+        return profile.changed();
     }
 
     public String order() {
@@ -331,6 +367,18 @@ public final class LauncherActivity extends NativeActivity {
         return shelf.cards();
     }
 
+    private long neighborId;
+
+    public synchronized void requestNeighbor(String path, long id) {
+        neighborId = id;
+        shelf.requestNeighbor(getContentResolver(), path);
+    }
+
+    public synchronized Shelf.Artwork takeNeighbor(long id) {
+        if (id != neighborId) return null;
+        return shelf.takeNeighbor();
+    }
+
     public boolean openCard(String pkg, String link) {
         try {
             Intent intent = Shelf.cardIntent(link, pkg);
@@ -348,8 +396,10 @@ public final class LauncherActivity extends NativeActivity {
     @Override protected void onPause() { walls.pause(true); updates.pause(); preview.pause(true); super.onPause(); }
     @Override protected void onResume() {
         walls.pause(false);
+        Language.refresh(java.util.Locale.getDefault());
         super.onResume();
         preview.pause(false);
+        profile.resume();
         if (setup.state == SetupFlow.CLOSED) updates.resume();
     }
 
@@ -364,6 +414,7 @@ public final class LauncherActivity extends NativeActivity {
     }
 
     @Override protected void onDestroy() {
+        profile.close();
         walls.close();
         updates.destroy();
         preview.destroy();
