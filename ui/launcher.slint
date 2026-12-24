@@ -290,9 +290,9 @@ export component Launcher inherits Window {
     Timer { running: root.fading; interval: 16ms; triggered()=>{ root.fading=false; } }
     Timer { running: root.pending || root.fetching-poster; interval: root.fetching-poster ? 32ms : 80ms; triggered()=>{root.fetch();} }
     out property <color> tint: focused-row>0 ? retained-left :
-        show-cards && stories[current-story].image.width>0 ? stories[current-story].left : root.brand.darker(2.4);
+        show-cards && stories[current-story].image.width>0 ? stories[current-story].left : root.brand.darker(3.4);
     out property <color> lower-tint: focused-row>0 ? retained-right :
-        show-cards && stories[current-story].image.width>0 ? stories[current-story].right : #101210;
+        show-cards && stories[current-story].image.width>0 ? stories[current-story].right : #0a0c0e;
     animate lower-tint { duration: 230ms; }
     animate tint { duration: 230ms; }
     out property <float> art: youtube && !show-cards ? 1 : 0;
@@ -712,19 +712,23 @@ export component Launcher inherits Window {
         x:(root.width - self.width)/2;y:(root.height - self.height)/2;
         opacity: root.art;
     }
+    Rectangle {
+        width:root.width; height:root.height;
+        background: @linear-gradient(180deg, #00000033, #00000000 32%, #00000059 88%);
+    }
     if root.gear && root.shelf-visible: Image {
         source:root.gear-art;
-        width:root.unit*4.02*root.expansion;height:self.width;
+        width:root.unit*2.5*root.expansion;height:self.width;
         x:(root.width - self.width)/2;y:root.unit*3.27 - self.height/2;
         opacity:root.fading ? 0 : 1;
         animate opacity {duration:160ms;easing:ease-out;}
     }
     if !root.gear && !root.youtube && root.shelf-visible && root.hero < root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width>0: Image {
         source: root.applications[root.hero].icon;
-        width: root.unit*5.2*root.expansion;
-        height: root.unit*4.8*root.expansion;
+        width: root.unit*3.1*root.expansion;
+        height: root.unit*2.9*root.expansion;
         x: (root.width - self.width)/2;
-        y: root.height*0.37 - self.height/2;
+        y: root.height*0.34 - self.height/2;
         image-fit: contain;
         opacity: root.fading ? 0.1 : 1;
         animate opacity {duration: root.fading ? 0ms : 190ms;}
@@ -740,9 +744,9 @@ export component Launcher inherits Window {
         text:root.copy-listings-hint;
         horizontal-alignment:center;
         width:root.width;
-        y:root.unit*5.87;
-        font-size:root.unit*0.31;
-        color:white;
+        y:root.unit*5.95;
+        font-size:root.unit*0.26;
+        color:#ffffffb3;
     }
     if root.youtube && !root.playing && !root.show-cards && root.stories.length>0 && root.shelf-visible && !root.modal && !root.moving && !root.profile-focused: Rectangle {
         width:hint.preferred-width + root.unit*0.85; height:root.unit*0.54;
