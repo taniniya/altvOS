@@ -975,16 +975,6 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
 
-    // Japanese glyphs: bundled subset first, then the system CJK font
-    // (full coverage for app names) when the device provides one.
-    let _ = slint::register_font_from_memory(include_bytes!("../ui/NotoSansJP-subset.otf"));
-    for path in [
-        "/system/fonts/NotoSansCJK-Regular.ttc",
-        "/system/fonts/NotoSansJP-Regular.otf",
-        "/system/fonts/NotoSansCJKjp-Regular.otf",
-    ] {
-        let _ = slint::register_font_from_path(path);
-    }
     let ui = Launcher::new()?;
     state.borrow_mut().setup(&ui, -1);
     ui.on_setup_action({
