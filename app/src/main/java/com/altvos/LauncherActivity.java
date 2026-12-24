@@ -350,6 +350,7 @@ public final class LauncherActivity extends NativeActivity {
     @Override protected void onResume() {
         walls.pause(false);
         super.onResume();
+        VirtualRemote.install(this);
         preview.pause(false);
         if (setup.state == SetupFlow.CLOSED) updates.resume();
     }

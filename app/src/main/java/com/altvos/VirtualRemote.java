@@ -30,12 +30,50 @@ final class VirtualRemote {
         density = activity.getResources().getDisplayMetrics().density;
     }
 
+    private static VirtualRemote instance;
+
     static void install(Activity activity) {
         if (!activity.getPackageManager()
                 .hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)) {
             return;
         }
-        new VirtualRemote(activity).build();
+        if (instance == null) {
+            instance = new VirtualRemote(activity);
+            instance.build();
+        }
+        instance.ensureVisible();
+    }
+
+    // The native surface may replace the content view after onCreate, so
+    // the overlay lives on the decor view and is re-attached on resume.
+    private void ensureVisible() {
+        android.view.View decor = activity.getWindow().getDecorView();
+        decor.postDelayed(() -> {
+            android.widget.FrameLayout root =
+                    (android.widget.FrameLayout) decor;
+            if (panel.getParent() != root) {
+                if (panel.getParent() != null)
+                    ((android.view.ViewGroup) panel.getParent()).removeView(panel);
+                FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.END);
+                params.setMargins(dp(12), dp(12), dp(12), dp(12));
+                root.addView(panel, params);
+            }
+            if (fab.getParent() != root) {
+                if (fab.getParent() != null)
+                    ((android.view.ViewGroup) fab.getParent()).removeView(fab);
+                FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.END);
+                params.setMargins(dp(12), dp(12), dp(12), dp(12));
+                root.addView(fab, params);
+            }
+            panel.bringToFront();
+            fab.bringToFront();
+        }, 350);
     }
 
     private int dp(float value) {
