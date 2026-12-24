@@ -111,21 +111,10 @@ component Tile inherits Rectangle {
         if !root.app.settings: Image {
             source: root.app.icon;
             image-fit: root.app.banner ? cover : contain;
-            width: root.app.banner ? parent.width : parent.height * 0.56;
+            width: root.app.banner ? parent.width : parent.height * 0.74;
             height: root.app.banner ? parent.height : self.width;
             x: (parent.width - self.width) / 2;
-            y: root.app.banner ? 0px : parent.height * 0.10;
-        }
-        if !root.app.banner && !root.app.settings: Text {
-            text: root.app.title;
-            color: white;
-            font-size: parent.height * 0.17;
-            font-weight: 600;
-            horizontal-alignment: center;
-            overflow: elide;
-            width: parent.width * 0.9;
-            x: parent.width * 0.05;
-            y: parent.height * 0.70;
+            y: root.app.banner ? 0px : (parent.height - self.height) / 2;
         }
         Image {
             source: root.masks[5];
@@ -740,14 +729,6 @@ export component Launcher inherits Window {
         color:white;font-size:root.unit*0.60;
         horizontal-alignment:center;
     }
-    if root.offer-listings && root.shelf-visible && !root.profile-focused && !root.moving && !root.modal && root.panel<0: Text {
-        text:root.copy-listings-hint;
-        horizontal-alignment:center;
-        width:root.width;
-        y:root.unit*5.95;
-        font-size:root.unit*0.26;
-        color:#ffffffb3;
-    }
     if root.youtube && !root.playing && !root.show-cards && root.stories.length>0 && root.shelf-visible && !root.modal && !root.moving && !root.profile-focused: Rectangle {
         width:hint.preferred-width + root.unit*0.85; height:root.unit*0.54;
         x:(root.width - self.width)/2; y:root.unit*5.44;
@@ -895,7 +876,7 @@ export component Launcher inherits Window {
         selected: entry.slot == root.focused-index;
         visible: !(self.launching && root.captured && !root.preparing-menu)
             && self.y > -self.height*1.5 && self.y < root.height + self.height*0.2;
-        if entry.slot==root.focused-index && (root.focused-row>0 || root.moving): Text {
+        if entry.slot==root.focused-index && root.shelf-visible: Text {
             text: root.moving ? "↔  " + entry.title + "  ↕" : entry.title; color:white; horizontal-alignment:center;
             width:parent.width*1.16; x:-parent.width*0.08;
             y:parent.height*1.20; font-size:root.unit*0.25; overflow:elide;
