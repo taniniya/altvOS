@@ -120,6 +120,10 @@ impl BasicWall {
     }
 
     fn render_panel(&mut self, ui: &Launcher) {
+        if !ui.get_enable_glass() {
+            self.release_panel(ui);
+            return;
+        }
         if !ui.get_active() {
             self.release_panel(ui);
             return;
@@ -193,7 +197,7 @@ impl BasicWall {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let width = size.width.min(size.height * 16 / 9).clamp(16, 1920) / 16 * 16;
+        let width = size.width.min(size.height * 16 / 9).clamp(16, 1280) / 16 * 16;
         let target = [width, width * 9 / 16];
         if !ui.get_check_wall() && self.texture.is_some() && self.size == target {
             return;
@@ -777,7 +781,7 @@ impl Glass {
             ui.set_loading_wall(false);
         }
         if !custom && scene.tint_art[3] > 0. && self.art.is_none() {
-            let art = texture(gl, 1920, 1080, Some(super::WALLPAPER))?;
+            let art = texture(gl, 1280, 720, Some(super::WALLPAPER))?;
             let soft = upload(gl, ui.get_soft_artwork())
                 .inspect_err(|_| unsafe { gl.delete_texture(art) })?;
             self.art = Some([art, soft]);

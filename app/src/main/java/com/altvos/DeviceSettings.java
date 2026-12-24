@@ -56,8 +56,10 @@ final class DeviceSettings {
 
     int flags() {
         int bits = 0;
+        boolean lite = android.os.Build.VERSION.SDK_INT < 26;
         for (int i = 0; i < FLAGS.length; i++) {
-            if (prefs.getBoolean(FLAGS[i], true)) bits |= 1 << i;
+            boolean fallback = !(lite && (i == 1 || i == 2 || i == 4));
+            if (prefs.getBoolean(FLAGS[i], fallback)) bits |= 1 << i;
         }
         return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6);
     }

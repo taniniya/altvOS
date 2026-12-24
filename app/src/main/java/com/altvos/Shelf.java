@@ -359,8 +359,12 @@ final class Shelf {
     private byte[] cached(String path) {
         File f = disk(path);
         if (!f.isFile() || f.length()>2097152 || System.currentTimeMillis()-f.lastModified()>MAX_AGE) return null;
-        try { return java.nio.file.Files.readAllBytes(f.toPath()); }
-        catch (IOException missing) { return null; }
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] data = new byte[(int) f.length()];
+            int off = 0, n;
+            while (off < data.length && (n = in.read(data, off, data.length - off)) > 0) off += n;
+            return off == data.length ? data : null;
+        } catch (IOException missing) { return null; }
     }
 
     private void store(String path, byte[] bytes) {
@@ -370,7 +374,7 @@ final class Shelf {
     private void storeFile(String path, byte[] bytes) {
         File f = disk(path);
         try {
-            java.nio.file.Files.write(f.toPath(),bytes);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(bytes); }
             File[] files = directory.listFiles((dir,name) -> name.endsWith(".art"));
             if (files == null) return;
             Arrays.sort(files,java.util.Comparator.comparingLong(File::lastModified).reversed());
@@ -429,7 +433,8 @@ final class Shelf {
             if (signal.isCanceled() || options.outWidth <= 0 || options.outHeight <= 0) return null;
             options.inJustDecodeBounds = false;
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            options.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+            if (android.os.Build.VERSION.SDK_INT >= 26)
+                options.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
             options.inSampleSize = 1;
             while (options.outWidth / options.inSampleSize > 1024 ||
                    options.outHeight / options.inSampleSize > 768) options.inSampleSize *= 2;

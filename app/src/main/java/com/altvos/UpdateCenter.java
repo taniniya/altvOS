@@ -1,6 +1,7 @@
 package com.altvos;
 
 import android.app.Activity;
+import android.os.Build;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -145,7 +146,7 @@ final class UpdateCenter {
     }
 
     private void authorize(GithubRelease release) {
-        if (host.getPackageManager().canRequestPackageInstalls()) {
+        if ((Build.VERSION.SDK_INT < 26 || host.getPackageManager().canRequestPackageInstalls())) {
             download(release);
             return;
         }
@@ -153,8 +154,10 @@ final class UpdateCenter {
                 .setPositiveButton("Настройки", (d, i) -> {
                     awaitingAccess = release;
                     try {
-                        host.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + host.getPackageName())), ACCESS);
+                        host.startActivityForResult(Build.VERSION.SDK_INT >= 26
+                                ? new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + host.getPackageName()))
+                                : new Intent(Settings.ACTION_SECURITY_SETTINGS), ACCESS);
                     } catch (RuntimeException unavailable) {
                         awaitingAccess = null;
                         failure("Откройте настройки безопасности Android и разрешите установку из altvOS.");
@@ -213,7 +216,7 @@ final class UpdateCenter {
             GithubRelease release = awaitingAccess;
             awaitingAccess = null;
             foreground(() -> {
-                if (host.getPackageManager().canRequestPackageInstalls()) download(release);
+                if ((Build.VERSION.SDK_INT < 26 || host.getPackageManager().canRequestPackageInstalls())) download(release);
                 else failure("Android не разрешил установку из altvOS");
             });
         } else if (request == INSTALL) {

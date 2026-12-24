@@ -36,7 +36,7 @@ component SettingsList inherits Rectangle {
             height:parent.height + root.u*(0.045 * parent.focus-level - 0.065 * parent.press-level);
             x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
             drop-shadow-color:#13121b.with-alpha(parent.focus-level * 0.25);
-            drop-shadow-blur:root.u*0.13 * parent.focus-level;
+            drop-shadow-blur:0;
             drop-shadow-offset-y:root.u*0.03;
             border-radius:self.height/2;
             background:#ffffff.with-alpha(0.23 + 0.77 * parent.focus-level);

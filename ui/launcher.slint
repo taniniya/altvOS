@@ -118,7 +118,7 @@ export component Launcher inherits Window {
     Timer { running:root.starting && !root.await-frame; interval:160ms; triggered()=>{ root.starting=false; } }
     Timer { running:root.starting && root.await-frame; interval:2000ms; triggered()=>{ root.await-frame=false; } }
     out property <float> entrance: starting ? 0 : 1;
-    animate entrance { duration:root.starting ? 0ms : 720ms; easing:cubic-bezier(0.24,0.38,0.23,1); }
+    animate entrance { duration:root.starting ? 0ms : 250ms; easing:cubic-bezier(0.24,0.38,0.23,1); }
     property <float> full: expanded ? 1 : 0;
     animate full {duration:230ms;easing:ease-out;}
     property <length> lift: root.unit*(2.35*(1 - entrance) + 2.8*full);
@@ -182,7 +182,7 @@ export component Launcher inherits Window {
     property <bool> watching: current-story < continues;
     // Keep both sections in one coordinate system, including the 3 → 4 boundary.
     property <float> story-offset: max(0,current-story - 1);
-    animate story-offset {duration:root.card<0 ? 0ms : 230ms;easing:ease-in-out;}
+    animate story-offset {duration:root.card<0 ? 0ms : 140ms;easing:ease-in-out;}
     in-out property <int> card: -1;
     in-out property <int> panel: -1;
     // Keep input detached while the last focused button slides away.
@@ -341,7 +341,7 @@ export component Launcher inherits Window {
     out property <float> launch-progress: frame-notifications
         ? min(launch-target, rendered-progress + 0.14) : launch-target;
     animate launch-target {
-        duration: root.launching ? 390ms : 0ms;
+        duration: root.launching ? 180ms : 0ms;
         easing: cubic-bezier(0.32, 0.02, 0.16, 1);
     }
     changed launching => {
@@ -408,7 +408,7 @@ export component Launcher inherits Window {
     // Keep the first four rows in place until the selection needs space for its label.
     property <length> grid-top: focused-row == 0 ? self.height - 256 * design-pixel
         : (100 - 260 * max(0, focused-row - 2)) * design-pixel;
-    animate grid-top, pitch { duration: 270ms; easing: ease-out; }
+    animate grid-top, pitch { duration: 160ms; easing: ease-out; }
     property <length> text-unit: unit;
 
     in property <int> setup-page: -1;
@@ -426,7 +426,7 @@ export component Launcher inherits Window {
         triggered => { root.setup-action(-1); }
     }
     property <float> setup-opacity: setup-page>=0 ? 1 : 0;
-    animate setup-opacity { duration:root.setup-page>=0 ? 0ms : 550ms; easing:ease-in-out; }
+    animate setup-opacity { duration:root.setup-page>=0 ? 0ms : 200ms; easing:ease-in-out; }
 
     init => { remote.focus(); }
 
@@ -825,7 +825,7 @@ export component Launcher inherits Window {
     // Include the first lens pass in the opening frame, before the next timer tick.
     out property <float> opened: panel>=0 ? max(0.004, slide) : slide;
     property <float> slide: panel>=0 ? 1 : 0;
-    animate slide {duration:230ms;easing:ease-out;}
+    animate slide {duration:140ms;easing:ease-out;}
     if root.quick>=0: Rectangle {
         property <[string]> titles:["","","Профиль","Питание","Wi-Fi","Не беспокоить","Аудио","Таймер сна","Пульты и геймпады","Доступность",root.optics-ready ? "HDMI" : "Защита и ограничения","Поиск"];
         background:root.optics-ready ? transparent : @linear-gradient(90deg, #0002, #0009);

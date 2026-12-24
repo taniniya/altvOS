@@ -89,16 +89,16 @@ fn main() {
         .into_rgba8();
     // Sample the supplied 2880-wide artwork above the Dock. Extend the green
     // corner behind our own live clock and let the colours fall off below it.
-    let scene = RgbaImage::from_fn(1920, 1080, |x, y| {
-        let u = x * 3 / 2;
-        let v = 2 + y * 3 / 2;
+    let scene = RgbaImage::from_fn(1280, 720, |x, y| {
+        let u = x * 9 / 4;
+        let v = 2 + y * 9 / 4;
         let sample_y = if u > 2540 && v < 185 {
             186 + (185 - v) / 2
         } else {
             v.min(1168)
         };
         let pixel = source[(u, sample_y)];
-        let fade = ((y as f32 - 779.) / 144.).clamp(0., 1.);
+        let fade = ((y as f32 - 519.) / 96.).clamp(0., 1.);
         let fade = fade * fade * (3. - 2. * fade);
         let mut out = Rgba([19, 22, 20, 255]);
         for c in 0..3 {

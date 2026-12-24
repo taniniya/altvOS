@@ -11,7 +11,7 @@ component Choice inherits Rectangle {
     border-radius:self.height/2;
     background:#409fe581;
     drop-shadow-color:selected ? #00163580 : transparent;
-    drop-shadow-blur:u*0.16; drop-shadow-offset-y:u*0.09;
+    drop-shadow-blur:0; drop-shadow-offset-y:u*0.09;
     Rectangle {
         border-radius:parent.border-radius;
         background:@linear-gradient(180deg,white,#ebedf0); opacity:root.zoom;

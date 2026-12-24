@@ -67,7 +67,7 @@ final class SetupAssistant extends SetupFlow {
                 case QUIET: return host.getSystemService(NotificationManager.class)
                         .isNotificationPolicyAccessGranted();
                 case POWER: return PowerMenuService.ready();
-                case UPDATE: return host.getPackageManager().canRequestPackageInstalls();
+                case UPDATE: return (Build.VERSION.SDK_INT < 26 || host.getPackageManager().canRequestPackageInstalls());
                 case HOME: return home();
             }
         } catch (RuntimeException unavailable) {
@@ -105,7 +105,9 @@ final class SetupAssistant extends SetupFlow {
                 host.startActivityForResult(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), REQUEST);
                 break;
             case UPDATE:
-                host.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, app), REQUEST);
+                host.startActivityForResult(Build.VERSION.SDK_INT >= 26
+                        ? new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, app)
+                        : new Intent(Settings.ACTION_SECURITY_SETTINGS), REQUEST);
                 break;
             case HOME:
                 if (Build.VERSION.SDK_INT >= 29) {

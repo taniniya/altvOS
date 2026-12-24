@@ -24,7 +24,7 @@ mod loader;
 use crate::window::{COLUMNS, priority, resident};
 use loader::{Job, Loader, Output, Pixels, Poster};
 const ICON_SIZE: u32 = 160;
-static WALLPAPER: &[u8; 1920 * 1080 * 4] =
+static WALLPAPER: &[u8; 1280 * 720 * 4] =
     include_bytes!(concat!(env!("OUT_DIR"), "/youtube.rgba"));
 
 // A model can change in place without replacing its Slint handle.
@@ -987,7 +987,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     ui.on_release_wallpaper(release_wallpaper);
-    ui.set_wallpaper(i_slint_renderer_skia::static_rgba(WALLPAPER, 1920, 1080));
+    ui.set_wallpaper(i_slint_renderer_skia::static_rgba(WALLPAPER, 1280, 720));
     use i_slint_renderer_skia::static_mask;
     ui.set_masks(ModelRc::new(VecModel::from(vec![
         static_mask(
