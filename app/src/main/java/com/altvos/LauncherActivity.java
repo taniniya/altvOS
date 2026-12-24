@@ -205,6 +205,7 @@ public final class LauncherActivity extends NativeActivity {
         setup = new SetupAssistant(this);
         walls = new Wallpapers(this);
         super.onCreate(state);
+        VirtualRemote.install(this);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_DREAMING_STARTED);
         registerReceiver(sleepReceiver, filter);
