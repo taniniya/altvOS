@@ -56,6 +56,7 @@ impl Android {
         ui.set_check_wall(true);
         ui.window().request_redraw();
         ui.set_enable_shelf(flags & 1 != 0);
+        ui.set_lite_mode(flags & 512 != 0);
         ui.set_enable_glass(flags & 2 != 0);
         ui.set_enable_zoom(flags & 4 != 0);
         ui.set_enable_clock(flags & 8 != 0);

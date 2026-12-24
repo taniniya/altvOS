@@ -197,7 +197,7 @@ impl BasicWall {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let width = size.width.min(size.height * 16 / 9).clamp(16, 1280) / 16 * 16;
+        let width = size.width.min(size.height * 16 / 9).clamp(16, if ui.get_lite_mode() { 1280 } else { 1920 }) / 16 * 16;
         let target = [width, width * 9 / 16];
         if !ui.get_check_wall() && self.texture.is_some() && self.size == target {
             return;

@@ -54,13 +54,16 @@ final class DeviceSettings {
         audio = host.getSystemService(AudioManager.class);
     }
 
+    boolean lite() {
+        return prefs.getBoolean("lite", android.os.Build.VERSION.SDK_INT < 26);
+    }
+
     int flags() {
         int bits = 0;
-        boolean lite = android.os.Build.VERSION.SDK_INT < 26;
         for (int i = 0; i < FLAGS.length; i++) {
-            boolean fallback = !(lite && (i == 1 || i == 2 || i == 4));
-            if (prefs.getBoolean(FLAGS[i], fallback)) bits |= 1 << i;
+            if (prefs.getBoolean(FLAGS[i], true)) bits |= 1 << i;
         }
+        if (lite()) bits = (bits & ~(2 | 4 | 16)) | 512;
         return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6);
     }
 
@@ -72,6 +75,9 @@ final class DeviceSettings {
     private void page(String label, String page) { add(label, "", "page:" + page); }
     private void toggle(String label, String key) {
         add(label, on(prefs.getBoolean(key, true)), "toggle:" + key);
+    }
+    private void toggleLite() {
+        add("Лёгкий режим (lite)", on(lite()), "toggle:lite");
     }
 
     // On the W2 firmware SlimBOX MainSettings crashes and USER_SETTINGS immediately exits.
@@ -295,6 +301,7 @@ final class DeviceSettings {
                 if (!wall.local() || wall.value("count") > 1) add("Следующие обои", "", "wall:next");
                 break;
             case "look":
+                toggleLite();
                 toggle("Рекомендации Top Shelf", "shelf");
                 toggle("Фирменный фон YouTube", "youtube");
                 toggle("Стеклянная панель Dock", "glass");
@@ -393,6 +400,8 @@ final class DeviceSettings {
                             == PackageManager.PERMISSION_GRANTED;
                     prefs.edit().putBoolean(key, !granted || !prefs.getBoolean(key, false)).apply();
                     if (!granted) host.requestPhoto();
+                } else if (key.equals("lite")) {
+                    prefs.edit().putBoolean(key, !lite()).apply();
                 } else prefs.edit().putBoolean(key, !prefs.getBoolean(key, true)).apply();
             } else if (action.equals("volume")) {
                 if (direction == 0) host.startActivity(intent(Settings.ACTION_SOUND_SETTINGS));
