@@ -124,8 +124,8 @@ export component Controls inherits Rectangle {
         if i!=2: Symbol {
             action:i==10 && root.compact ? 13 : i;
             ink:i==4 && root.network!=root.no-network ? (root.compact && !parent.current ? #00eaff : #009fff) : parent.ink;
-            x:parent.is-circle || i==3 ? (parent.width - self.width)/2 : parent.unit*0.40 - self.width/2;
-            y:i==3 ? parent.unit*0.34 : (parent.height - self.height)/2;
+            x:parent.is-circle || i>=3 ? (parent.width - self.width)/2 : parent.unit*0.40 - self.width/2;
+            y:(parent.height - self.height)/2;
             width:parent.unit*parent.scale*(i==3 ? (root.compact ? 0.87 : 0.92) : i<3 ? (root.compact ? 0.26 : 0.235) : i==5 ? 0.2 : i==8 ? 0.50 : 0.37);
             height:self.width;
             stroke-width:self.width*(root.compact && i==1 ? 0.105 : i==8 ? 0 : i==4 ? 0.135 : i==3 ? 0.096 : i==6 ? 0.046 : i==7 ? 0.060 : 0.074);
@@ -139,23 +139,9 @@ export component Controls inherits Rectangle {
             viewbox-width:24;viewbox-height:24;fill:parent.ink;
             commands:i==6 ? "M4 22L12 13L20 22Z" : "M5.7 5.7L13 10.6Q14 14 10.6 13Z";
         }
-        if i>=3 && i<8: Text {
-            text:i==10 && root.parental && !root.compact ? root.parental-label : label;color:parent.ink;
-            x:i==3 ? 0px : parent.unit*0.713;
-            width:parent.width - self.x;
-            y:i==3 ? parent.height*0.75 : i==4 ? parent.unit*0.15 : 0px;
-            height:i==3 ? parent.unit*0.31 : i==4 ? parent.unit*0.26 : parent.height;
-            horizontal-alignment:i==3 ? center : (root.rtl ? right : left);vertical-alignment:center;
-            font-size:parent.unit*0.19*parent.scale;
-        }
-        if i==4: Text {
-            text:root.network;color:parent.current ? #59635e : #ffffffcf;
-            x:parent.unit*0.713;y:parent.unit*0.409;width:parent.width - self.x - parent.unit*0.09;
-            font-size:parent.unit*0.175;overflow:elide;
-        }
         TouchArea {clicked=>{root.choose(i);}}
     }
-        if root.selected>=8 && root.selected<12: Text {
+        if root.selected>=3 && root.selected<12: Text {
         text:root.selected==10 && root.parental ? root.parental-label : root.labels[root.selected];
         x:root.edge;width:root.u*3.59;y:root.u*4.76;
         horizontal-alignment:center;color:white;font-size:root.u*0.19;

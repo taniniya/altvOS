@@ -1157,7 +1157,7 @@ export component Launcher inherits Window {
         // drag handle
         Rectangle {
             x: 0; y: 0; width: parent.width; height: root.unit*0.62;
-            Text { text: "≡ リモコン"; color: #ffffffcc; font-size: root.unit*0.26;
+            Text { text: "≡"; color: #ffffffcc; font-size: root.unit*0.26;
                 x: root.unit*0.25; vertical-alignment: center; height: parent.height; }
             Text { text: "✕"; color: #ffffffcc; font-size: root.unit*0.3;
                 x: parent.width - root.unit*0.62; width: root.unit*0.5;
@@ -1193,7 +1193,7 @@ export component Launcher inherits Window {
             {label: "←", key: Key.LeftArrow, col: 0, row: 1},
             {label: "OK", key: Key.Return, col: 1, row: 1},
             {label: "→", key: Key.RightArrow, col: 2, row: 1},
-            {label: "戻る", key: Key.Back, col: 0, row: 2},
+            {label: "↩", key: Key.Back, col: 0, row: 2},
             {label: "↓", key: Key.DownArrow, col: 1, row: 2},
         ]: Rectangle {
             x: root.unit*(0.18 + btn.col*1.36);
@@ -1214,7 +1214,7 @@ export component Launcher inherits Window {
                 }
             }
             Timer {
-                running: touch.pressed && btn.label != "OK" && btn.label != "戻る";
+                running: touch.pressed && btn.label != "OK" && btn.label != "↩";
                 interval: 240ms;
                 triggered => { root.handle-key(btn.key, true); }
             }
