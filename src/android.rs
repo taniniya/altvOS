@@ -976,6 +976,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     let ui = Launcher::new()?;
+    state.borrow().android.preferences(&ui);
     state.borrow_mut().setup(&ui, -1);
     ui.on_setup_action({
         let state = state.clone();

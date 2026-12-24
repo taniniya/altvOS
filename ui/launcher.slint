@@ -143,6 +143,10 @@ export component Launcher inherits Window {
     Timer { running:root.active && root.loading-wall; interval:300ms; triggered()=>{root.check-wall=true;root.frame();} }
     in property <bool> enable-glass:true;
     in property <bool> lite-mode;
+    in property <bool> touch-remote;
+    property <bool> remote-collapsed;
+    property <length> remote-x: root.width - root.unit*4.6;
+    property <length> remote-y: root.height - root.unit*6.4;
     in property <bool> enable-zoom:true;
     in property <bool> enable-clock:true;
     in property <bool> enable-youtube:true;
@@ -433,131 +437,135 @@ export component Launcher inherits Window {
 
     init => { remote.focus(); }
 
-    remote := FocusScope {
-        key-pressed(event) => {
+
+    function handle-key(key: string, repeat: bool) -> bool {
             if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 {
-                if root.setup-waiting || event.repeat || root.setup-page<0 { return accept; }
-                if event.text==Key.Back || event.text==Key.Escape {
+                if root.setup-waiting || repeat || root.setup-page<0 { return true; }
+                if key==Key.Back || key==Key.Escape {
                     root.setup-action(2);
-                } else if event.text==Key.Return {
+                } else if key==Key.Return {
                     root.setup-action(root.setup-secondary ? (root.setup-page<2 ? 2 : 1) : 0);
                 } else if root.setup-page<11 {
-                    if event.text==Key.DownArrow || event.text==Key.RightArrow { root.setup-secondary=true; }
-                    if event.text==Key.UpArrow || event.text==Key.LeftArrow { root.setup-secondary=false; }
+                    if key==Key.DownArrow || key==Key.RightArrow { root.setup-secondary=true; }
+                    if key==Key.UpArrow || key==Key.LeftArrow { root.setup-secondary=false; }
                 }
-                return accept;
+                return true;
             }
             if root.launching {
-                if !root.submitted && (event.text == Key.Back || event.text == Key.Escape) {
+                if !root.submitted && (key == Key.Back || key == Key.Escape) {
                     if root.opening-menu { root.setting(-1, 0); }
                     root.launching = false;
                 }
-                return accept;
+                return true;
             }
             if root.expanded {
-                if event.text==Key.UpArrow && !event.repeat {
+                if key==Key.UpArrow && !repeat {
                     root.expanded=false; root.paused=false; root.move-focus(0,-1);
-                } else if event.text==Key.Back || event.text==Key.Escape || event.text==Key.DownArrow {
+                } else if key==Key.Back || key==Key.Escape || key==Key.DownArrow {
                     root.expanded=false;root.paused=false;
-                } else if event.text==Key.LeftArrow || event.text==Key.RightArrow {
-                    root.details=event.text==Key.RightArrow;
-                } else if event.text==Key.Return && !event.repeat {
+                } else if key==Key.LeftArrow || key==Key.RightArrow {
+                    root.details=key==Key.RightArrow;
+                } else if key==Key.Return && !repeat {
                     if root.details {root.activate();} else {root.paused=!root.paused;}
                 }
-                return accept;
+                return true;
             }
             if root.quick>=0 {
-                if event.text==Key.Back || event.text==Key.Escape {
+                if key==Key.Back || key==Key.Escape {
                     root.quick=-1; root.dismiss();
-                } else if event.text==Key.UpArrow || event.text==Key.DownArrow {
+                } else if key==Key.UpArrow || key==Key.DownArrow {
                     root.dismiss();
-                    root.quick-index=max(0,min(root.quick-rows.length - 1,root.quick-index + (event.text==Key.UpArrow ? -1 : 1)));
-                } else if (event.text==Key.LeftArrow || event.text==Key.RightArrow) && root.quick-rows[root.quick-index].action=="volume" {
-                    root.quick-apply(event.text==Key.LeftArrow ? -1 : 1);
-                } else if event.text==Key.LeftArrow {
+                    root.quick-index=max(0,min(root.quick-rows.length - 1,root.quick-index + (key==Key.UpArrow ? -1 : 1)));
+                } else if (key==Key.LeftArrow || key==Key.RightArrow) && root.quick-rows[root.quick-index].action=="volume" {
+                    root.quick-apply(key==Key.LeftArrow ? -1 : 1);
+                } else if key==Key.LeftArrow {
                     root.quick=-1; root.dismiss();
-                } else if event.text==Key.Return && !event.repeat {
+                } else if key==Key.Return && !repeat {
                     root.quick-apply(0);
                 }
-                return accept;
+                return true;
             }
             if root.settings-title!="" {
-                if event.text!=Key.Return { root.setting-pressed=false; }
-                if event.text==Key.Back || event.text==Key.Escape {
+                if key!=Key.Return { root.setting-pressed=false; }
+                if key==Key.Back || key==Key.Escape {
                     root.setting(-1,0);
-                } else if event.text==Key.UpArrow || event.text==Key.DownArrow {
+                } else if key==Key.UpArrow || key==Key.DownArrow {
                     root.dismiss();
-                    root.setting-index=clamp(root.setting-index + (event.text==Key.UpArrow ? -1 : 1),0,root.settings-rows.length - 1);
-                } else if event.text==Key.LeftArrow || event.text==Key.RightArrow {
-                    if !event.repeat || root.settings-rows[root.setting-index].action=="volume" {
-                        root.setting(root.setting-index,event.text==Key.LeftArrow ? -1 : 1);
+                    root.setting-index=clamp(root.setting-index + (key==Key.UpArrow ? -1 : 1),0,root.settings-rows.length - 1);
+                } else if key==Key.LeftArrow || key==Key.RightArrow {
+                    if !repeat || root.settings-rows[root.setting-index].action=="volume" {
+                        root.setting(root.setting-index,key==Key.LeftArrow ? -1 : 1);
                     }
-                } else if event.text==Key.Return && !event.repeat {
+                } else if key==Key.Return && !repeat {
                     root.setting-pressed=true;
                 }
-                return accept;
+                return true;
             }
             if root.modal {
-                if event.text==Key.Back || event.text==Key.Escape {
+                if key==Key.Back || key==Key.Escape {
                     root.close-menus();
-                } else if event.text==Key.Return {
+                } else if key==Key.Return {
                     if !root.pressed {root.pressed=true;root.held=false;}
-                } else if event.text==Key.UpArrow || event.text==Key.DownArrow {
+                } else if key==Key.UpArrow || key==Key.DownArrow {
                     if root.hidden-index>=0 {
-                        root.hidden-index=max(0,min(root.hidden-names.length - 1,root.hidden-index + (event.text==Key.UpArrow ? -1 : 1)));
+                        root.hidden-index=max(0,min(root.hidden-names.length - 1,root.hidden-index + (key==Key.UpArrow ? -1 : 1)));
                     } else {
-                        root.action-index=event.text==Key.UpArrow ? 0 : 1;
+                        root.action-index=key==Key.UpArrow ? 0 : 1;
                     }
                 }
-                return accept;
+                return true;
             }
-            if root.panel>=0 && (event.text==Key.Back || event.text==Key.Escape) {
-                root.panel=-1; root.dismiss(); return accept;
+            if root.panel>=0 && (key==Key.Back || key==Key.Escape) {
+                root.panel=-1; root.dismiss(); return true;
             }
-            if (event.text==Key.Back || event.text==Key.Escape) && root.moving {
-                root.edit(false);return accept;
+            if (key==Key.Back || key==Key.Escape) && root.moving {
+                root.edit(false);return true;
             }
             if root.card>=0 {
-                if event.text==Key.LeftArrow { root.card=max(0,root.card - 1); return accept; }
-                if event.text==Key.RightArrow { root.card=min(root.stories.length - 1,root.card + 1); return accept; }
-                if event.text==Key.DownArrow || event.text==Key.Back || event.text==Key.Escape {root.card=-1;return accept;}
-                if event.text==Key.UpArrow {root.card=-1;root.move-focus(0,-1);return accept;}
+                if key==Key.LeftArrow { root.card=max(0,root.card - 1); return true; }
+                if key==Key.RightArrow { root.card=min(root.stories.length - 1,root.card + 1); return true; }
+                if key==Key.DownArrow || key==Key.Back || key==Key.Escape {root.card=-1;return true;}
+                if key==Key.UpArrow {root.card=-1;root.move-focus(0,-1);return true;}
             }
-            if event.text==Key.UpArrow && !root.profile-focused && !root.moving && root.focused-row==0 && root.stories.length>0 {
+            if key==Key.UpArrow && !root.profile-focused && !root.moving && root.focused-row==0 && root.stories.length>0 {
                 if root.playing {root.expanded=true;root.details=false;} else {root.card=0;}
-                return accept;
+                return true;
             }
-            if (event.text == Key.LeftArrow) { root.move-focus(-1, 0); return accept; }
-            if (event.text == Key.RightArrow) { root.move-focus(1, 0); return accept; }
-            if (event.text == Key.UpArrow) { root.move-focus(0, -1); return accept; }
-            if (event.text == Key.DownArrow) { root.move-focus(0, 1); return accept; }
-            if (event.text == Key.Return) {
+            if (key == Key.LeftArrow) { root.move-focus(-1, 0); return true; }
+            if (key == Key.RightArrow) { root.move-focus(1, 0); return true; }
+            if (key == Key.UpArrow) { root.move-focus(0, -1); return true; }
+            if (key == Key.DownArrow) { root.move-focus(0, 1); return true; }
+            if (key == Key.Return) {
                 if !root.pressed {root.pressed=true;root.held=false;}
-                return accept;
+                return true;
             }
             // Android otherwise finishes the HOME activity on an unhandled Back.
-            if root.glass-ready && event.text==Key.Back { return accept; }
-            return reject;
-        }
-        key-released(event) => {
-            if event.text==Key.Return && root.setting-pressed {
+            if root.glass-ready && key==Key.Back { return true; }
+            return false;
+            }
+    function handle-key-up(key: string) -> bool {
+            if key==Key.Return && root.setting-pressed {
                 root.setting-pressed=false;
                 if root.settings-title!="" && root.active { root.setting(root.setting-index,0); }
-                return accept;
+                return true;
             }
-            if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 { return accept; }
-            if root.glass-ready && event.text==Key.Back { return accept; }
-            if root.launching { root.pressed = false; return accept; }
-            if (event.text == Key.Return) {
+            if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 { return true; }
+            if root.glass-ready && key==Key.Back { return true; }
+            if root.launching { root.pressed = false; return true; }
+            if (key == Key.Return) {
 
                 if root.pressed && !root.held {
                     if root.modal {root.choose-option(root.hidden-index>=0 ? root.hidden-index : root.action-index);}
                     else {root.activate();}
                 }
-                root.pressed=false;return accept;
+                root.pressed=false;return true;
             }
-            return reject;
-        }
+            return false;
+            }
+
+        remote := FocusScope {
+        key-pressed(event) => { return root.handle-key(event.text, event.repeat) ? accept : reject; }
+        key-released(event) => { return root.handle-key-up(event.text) ? accept : reject; }
     }
 
     // Keep the grid alive for Back, but stop painting it under the opaque menu.
@@ -1006,5 +1014,87 @@ export component Launcher inherits Window {
         page:root.setup-page; title:root.setup-title; body:root.setup-body;
         primary:root.setup-button; icon:root.setup-icon; secondary:root.setup-secondary;
         declined:root.setup-declined; active:root.active;
+    }
+
+    if root.touch-remote && root.remote-collapsed: Rectangle {
+        x: root.width - root.unit*2.2; y: root.height - root.unit*0.95;
+        width: root.unit*2.0; height: root.unit*0.72;
+        border-radius: self.height/2; background: #141c22d9;
+        Text { text: "リモコン"; color: white; font-size: root.unit*0.26;
+            horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { clicked => { root.remote-collapsed = false; } }
+    }
+    if root.touch-remote && !root.remote-collapsed: Rectangle {
+        x: root.remote-x; y: root.remote-y;
+        width: root.unit*4.35; height: root.unit*6.15;
+        border-radius: root.unit*0.32; background: #141c22d9;
+        // drag handle
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: root.unit*0.62;
+            Text { text: "≡ リモコン"; color: #ffffffcc; font-size: root.unit*0.26;
+                x: root.unit*0.25; vertical-alignment: center; height: parent.height; }
+            Text { text: "✕"; color: #ffffffcc; font-size: root.unit*0.3;
+                x: parent.width - root.unit*0.62; width: root.unit*0.5;
+                horizontal-alignment: center; vertical-alignment: center; height: parent.height; }
+            TouchArea {
+                property <length> start-x;
+                property <length> start-y;
+                property <length> origin-x;
+                property <length> origin-y;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        self.start-x = self.mouse-x; self.start-y = self.mouse-y;
+                        self.origin-x = root.remote-x; self.origin-y = root.remote-y;
+                    }
+                    if event.kind == PointerEventKind.up
+                        && abs(self.mouse-x - self.start-x) < root.unit*0.2
+                        && self.mouse-x > parent.width * 0.8 {
+                        root.remote-collapsed = true;
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.remote-x = clamp(self.origin-x + self.mouse-x - self.start-x,
+                            0px, root.width - root.unit*4.35);
+                        root.remote-y = clamp(self.origin-y + self.mouse-y - self.start-y,
+                            0px, root.height - root.unit*6.15);
+                    }
+                }
+            }
+        }
+        for btn[i] in [
+            {label: "↑", key: Key.UpArrow, col: 1, row: 0},
+            {label: "←", key: Key.LeftArrow, col: 0, row: 1},
+            {label: "OK", key: Key.Return, col: 1, row: 1},
+            {label: "→", key: Key.RightArrow, col: 2, row: 1},
+            {label: "戻る", key: Key.Back, col: 0, row: 2},
+            {label: "↓", key: Key.DownArrow, col: 1, row: 2},
+        ]: Rectangle {
+            x: root.unit*(0.18 + btn.col*1.36);
+            y: root.unit*(0.72 + btn.row*1.28);
+            width: root.unit*1.24; height: root.unit*1.16;
+            border-radius: root.unit*0.24;
+            background: touch.pressed ? #5b7c99b3 : #3a4a5580;
+            Text { text: btn.label; color: white; font-size: root.unit*0.34;
+                horizontal-alignment: center; vertical-alignment: center; }
+            touch := TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        root.handle-key(btn.key, false);
+                    }
+                    if event.kind == PointerEventKind.up {
+                        root.handle-key-up(btn.key);
+                    }
+                }
+            }
+            Timer {
+                running: touch.pressed && btn.label != "OK" && btn.label != "戻る";
+                interval: 240ms;
+                triggered => { root.handle-key(btn.key, true); }
+            }
+        }
+        Text { text: "OK長押しでメニュー"; color: #ffffff99; font-size: root.unit*0.22;
+            x: 0; width: parent.width; y: root.unit*5.62;
+            horizontal-alignment: center; }
     }
 }

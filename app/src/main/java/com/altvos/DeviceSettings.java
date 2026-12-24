@@ -64,7 +64,10 @@ final class DeviceSettings {
             if (prefs.getBoolean(FLAGS[i], true)) bits |= 1 << i;
         }
         if (lite()) bits = (bits & ~(2 | 4 | 16)) | 512;
-        return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6);
+        boolean touch = host.getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
+        return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6)
+                | (touch ? 1024 : 0);
     }
 
     private static String on(boolean value) { return value ? "オン" : "オフ"; }
