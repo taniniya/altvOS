@@ -110,7 +110,7 @@ impl State {
         ui.set_panel(-1);
         self.settings.stack = vec![Page {
             id: "root".into(),
-            title: "Настройки".into(),
+            title: "設定".into(),
             selected: 0,
         }];
         self.show_page(ui, 0);
@@ -137,7 +137,7 @@ impl State {
                 ui.set_settings_rows(ModelRc::new(VecModel::from(rows)));
                 ui.set_setting_index(selected.clamp(0, last));
             }
-            _ => ui.set_message("Не удалось получить настройки Android".into()),
+            _ => ui.set_message("Android設定を取得できませんでした".into()),
         }
     }
 
@@ -201,7 +201,7 @@ impl State {
                 })
                 .unwrap_or(false);
             if !ok {
-                ui.set_message("Действие недоступно на этом устройстве".into());
+                ui.set_message("この端末では使えない操作です".into());
             } else if row.action.starts_with("timeout:") && ui.get_section() == "interval" {
                 self.setting(ui, -1, 0);
             } else if row.action.starts_with("toggle:")

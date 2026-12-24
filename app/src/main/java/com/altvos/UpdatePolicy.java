@@ -17,7 +17,7 @@ final class UpdatePolicy {
     static String version(String tag) throws IOException {
         String value = tag.startsWith("v") ? tag.substring(1) : tag;
         if (!value.matches("(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}"))
-            throw new UpdateError("Некорректная версия релиза");
+            throw new UpdateError("リリースバージョンが正しくありません");
         return value;
     }
 
@@ -59,12 +59,12 @@ final class UpdatePolicy {
         for (int count; (count = input.read(buffer)) != -1;) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
             total += count;
-            if (total > size) throw new UpdateError("Размер APK не совпадает с релизом");
+            if (total > size) throw new UpdateError("APKサイズがリリースと一致しません");
             output.write(buffer, 0, count);
             int percent = (int) (total * 100 / size);
             if (percent != previous) progress.accept(percent);
             previous = percent;
         }
-        if (total != size) throw new UpdateError("Загрузка прервана");
+        if (total != size) throw new UpdateError("ダウンロードが中断されました");
     }
 }

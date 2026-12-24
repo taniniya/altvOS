@@ -87,7 +87,7 @@ public final class LauncherActivity extends NativeActivity {
 
         AppEntry() {
             packageName = "com.altvos.settings";
-            title = "Настройки";
+            title = "設定";
             activityName = category = "";
             info = null;
             revision = 0;
@@ -222,10 +222,10 @@ public final class LauncherActivity extends NativeActivity {
     public String connection() {
         ConnectivityManager manager = getSystemService(ConnectivityManager.class);
         NetworkCapabilities caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
-        if (caps == null) return "Нет сети";
+        if (caps == null) return "ネットワークなし";
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
         String ssid = network();
-        return ssid.isEmpty() ? "В сети" : ssid;
+        return ssid.isEmpty() ? "接続中" : ssid;
     }
 
     public boolean hasParentalControls() {
@@ -239,10 +239,10 @@ public final class LauncherActivity extends NativeActivity {
                 case 3:
                     if (!PowerMenuService.showMenu()) {
                         runOnUiThread(() -> new android.app.AlertDialog.Builder(this)
-                                .setTitle("Меню питания")
-                                .setMessage("Для системного меню включите «altvOS · Меню питания» в специальных возможностях Android. Также можно воспользоваться кнопкой питания на пульте.")
-                                .setNegativeButton("Отмена", null)
-                                .setPositiveButton("Открыть настройки", (dialog, button) ->
+                                .setTitle("電源メニュー")
+                                .setMessage("システムメニューを使うには、Androidのユーザー補助で「altvOS・電源メニュー」を有効にしてください。リモコンの電源ボタンも使えます。")
+                                .setNegativeButton("キャンセル", null)
+                                .setPositiveButton("設定を開く", (dialog, button) ->
                                         settings().apply(Settings.ACTION_ACCESSIBILITY_SETTINGS, 0))
                                 .show());
                     }

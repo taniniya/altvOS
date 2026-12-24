@@ -34,7 +34,7 @@ export component AppMenu inherits Rectangle {
             vertical-alignment:center;
         }
         if root.entries.length==0: Text {
-            text:"Нет скрытых приложений";
+            text:"非表示のアプリはありません";
             x:root.u*0.29;
             y:root.u*0.83;
             color:#ffffffbb;
@@ -61,7 +61,7 @@ export component AppMenu inherits Rectangle {
                 vertical-alignment:center;
             }
             if root.restoring && current: Text {
-                text:"Вернуть";
+                text:"戻す";
                 color:#454e62;
                 x:parent.width - self.width - root.u*0.16;
                 width:self.preferred-width;

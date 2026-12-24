@@ -67,7 +67,7 @@ final class DeviceSettings {
         return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6);
     }
 
-    private static String on(boolean value) { return value ? "Вкл." : "Выкл."; }
+    private static String on(boolean value) { return value ? "オン" : "オフ"; }
     private void add(String label, String value, String action) {
         rows.add(new Row(label, value == null ? "" : value, action));
     }
@@ -77,7 +77,7 @@ final class DeviceSettings {
         add(label, on(prefs.getBoolean(key, true)), "toggle:" + key);
     }
     private void toggleLite() {
-        add("Лёгкий режим (lite)", on(lite()), "toggle:lite");
+        add("軽量モード", on(lite()), "toggle:lite");
     }
 
     // On the W2 firmware SlimBOX MainSettings crashes and USER_SETTINGS immediately exits.
@@ -131,23 +131,23 @@ final class DeviceSettings {
         ConnectivityManager cm = host.getSystemService(ConnectivityManager.class);
         Network active = cm.getActiveNetwork();
         NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-        String type = caps == null ? "Нет подключения" :
+        String type = caps == null ? "未接続" :
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "Ethernet" :
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "Wi-Fi" :
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "VPN" : "Подключено";
-        system("Сеть и Интернет", type, Settings.ACTION_WIFI_SETTINGS);
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "VPN" : "接続済み";
+        system("ネットワークとインターネット", type, Settings.ACTION_WIFI_SETTINGS);
         if (caps != null) {
-            info("Доступ в Интернет", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    ? "Есть" : "Не подтверждён");
+            info("インターネット接続", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    ? "あり" : "未確認");
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
                 String ssid = host.network();
-                if (!ssid.isEmpty()) info("Имя сети", ssid);
+                if (!ssid.isEmpty()) info("ネットワーク名", ssid);
             }
             LinkProperties props = cm.getLinkProperties(active);
             if (props != null) {
                 for (LinkAddress address : props.getLinkAddresses()) {
                     if (address.getAddress() instanceof java.net.Inet4Address)
-                        info("IP-адрес", address.getAddress().getHostAddress());
+                        info("IPアドレス", address.getAddress().getHostAddress());
                 }
                 for (java.net.InetAddress address : props.getDnsServers()) {
                     if (address instanceof java.net.Inet4Address) info("DNS", address.getHostAddress());
@@ -155,16 +155,16 @@ final class DeviceSettings {
             }
         }
         system("VPN", Settings.ACTION_VPN_SETTINGS);
-        system("Беспроводные сети", Settings.ACTION_WIRELESS_SETTINGS);
+        system("無線ネットワーク", Settings.ACTION_WIRELESS_SETTINGS);
     }
 
     private void storage() {
         StatFs fs = new StatFs(Environment.getDataDirectory().getPath());
-        info("Внутреннее хранилище", Formatter.formatFileSize(host, fs.getTotalBytes()));
-        info("Свободно", Formatter.formatFileSize(host, fs.getAvailableBytes()));
-        info("Занято", Formatter.formatFileSize(host, fs.getTotalBytes() - fs.getAvailableBytes()));
-        system("Управление хранилищем", Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
-        system("Внешние накопители", Settings.ACTION_MEMORY_CARD_SETTINGS);
+        info("内部ストレージ", Formatter.formatFileSize(host, fs.getTotalBytes()));
+        info("空き", Formatter.formatFileSize(host, fs.getAvailableBytes()));
+        info("使用中", Formatter.formatFileSize(host, fs.getTotalBytes() - fs.getAvailableBytes()));
+        system("ストレージ管理", Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
+        system("外部ストレージ", Settings.ACTION_MEMORY_CARD_SETTINGS);
     }
 
     private static final String ORIGINAL = "originalScreenTimeout";
@@ -180,25 +180,25 @@ final class DeviceSettings {
     }
 
     static String duration(Integer ms) {
-        if (ms == null) return "Неизвестно";
-        if (ms < 0 || ms == Integer.MAX_VALUE) return "Без ограничения";
-        if (ms < 1000) return ms + " мс";
-        if (ms % 60000 != 0) return ms / 1000 + " с";
-        return ms % 3600000 == 0 ? ms / 3600000 + " ч" : ms / 60000 + " мин";
+        if (ms == null) return "不明";
+        if (ms < 0 || ms == Integer.MAX_VALUE) return "制限なし";
+        if (ms < 1000) return ms + " ms";
+        if (ms % 60000 != 0) return ms / 1000 + " 秒";
+        return ms % 3600000 == 0 ? ms / 3600000 + " 時間" : ms / 60000 + " 分";
     }
 
     private void sleepRows() {
         Integer screen = timeout(false), sleep = timeout(true);
-        system("Заставка", Settings.ACTION_DREAM_SETTINGS);
-        String sleepValue = sleep != null && sleep == 0 ? "Без ограничения" : duration(sleep);
+        system("スクリーンセーバー", Settings.ACTION_DREAM_SETTINGS);
+        String sleepValue = sleep != null && sleep == 0 ? "制限なし" : duration(sleep);
         // W2 TvSettings crashes creating DaydreamActivity even though it is exported.
-        if (W2) info("Сон устройства", sleepValue);
-        else system("Сон устройства", sleepValue, "sleepSettings");
-        add("Отключение экрана", duration(screen), "page:interval");
+        if (W2) info("デバイスのスリープ", sleepValue);
+        else system("デバイスのスリープ", sleepValue, "sleepSettings");
+        add("画面消灯", duration(screen), "page:interval");
         if (sleep != null && sleep > 0 && screen != null && (screen < 0 || sleep < screen))
-            info("Ограничено таймером сна", duration(sleep));
+            info("スリープタイマーで制限中", duration(sleep));
         if (prefs.contains(ORIGINAL) && Settings.System.canWrite(host))
-            add("Вернуть интервал экрана", duration(prefs.getInt(ORIGINAL, 0)), "timeout:restore");
+            add("画面消灯時間を戻す", duration(prefs.getInt(ORIGINAL, 0)), "timeout:restore");
     }
 
     private void intervalRows() {
@@ -208,15 +208,15 @@ final class DeviceSettings {
             for (int minutes : MINUTES) {
                 boolean checked = minutes == 0 ? screen < 0 || screen == Integer.MAX_VALUE
                                                : screen == minutes * 60000;
-                String label = minutes == 0 ? "Никогда" : minutes < 60 ? minutes + " минут"
-                        : minutes == 60 ? "1 час" : minutes / 60 + " часа";
+                String label = minutes == 0 ? "なし" : minutes < 60 ? minutes + " 分"
+                        : minutes == 60 ? "1時間" : minutes / 60 + " 時間";
                 add(label, checked ? "✓" : "", "timeout:" + minutes);
                 matched |= checked;
             }
             if (!matched) info(duration(screen), "✓");
         } else {
-            if (!Settings.System.canWrite(host)) system("Разрешить изменение таймера", "write");
-            system("Параметры экрана", Settings.ACTION_DISPLAY_SETTINGS);
+            if (!Settings.System.canWrite(host)) system("タイマー変更を許可", "write");
+            system("画面設定", Settings.ACTION_DISPLAY_SETTINGS);
         }
     }
 
@@ -242,116 +242,116 @@ final class DeviceSettings {
     private void populate(String page) {
         switch (page) {
             case "root":
-                page("Основные", "general");
-                page("Профили и учётные записи", "accounts");
-                page("Видео и аудио", "media");
-                page("Оформление", "look");
-                page("Обои", "wall");
-                page("Заставка и сон", "sleep");
-                page("Уведомления", "notifications");
-                page("Пульты и устройства", "remotes");
-                page("Универсальный доступ", "access");
-                page("Приложения", "apps");
-                page("Сеть", "network");
-                page("Хранилище", "storage");
-                page("Система", "system");
+                page("基本", "general");
+                page("プロフィールとアカウント", "accounts");
+                page("映像と音声", "media");
+                page("外観", "look");
+                page("壁紙", "wall");
+                page("スクリーンセーバーとスリープ", "sleep");
+                page("通知", "notifications");
+                page("リモコンとデバイス", "remotes");
+                page("ユーザー補助", "access");
+                page("アプリ", "apps");
+                page("ネットワーク", "network");
+                page("ストレージ", "storage");
+                page("システム", "system");
                 break;
             case "general":
-                page("Об этом устройстве", "about");
-                page("Оформление", "look");
-                add("Отключение экрана", duration(timeout(false)), "page:interval");
-                system("Язык и регион", Locale.getDefault().getDisplayLanguage(), Settings.ACTION_LOCALE_SETTINGS);
-                system("Клавиатура", Settings.ACTION_INPUT_METHOD_SETTINGS);
-                system("Дата и время", host.clockText(), Settings.ACTION_DATE_SETTINGS);
-                info("Часовой пояс", TimeZone.getDefault().getID());
-                system("Конфиденциальность", Settings.ACTION_PRIVACY_SETTINGS);
-                system("Безопасность", Settings.ACTION_SECURITY_SETTINGS);
-                system("Правовые документы", Settings.ACTION_SHOW_REGULATORY_INFO);
+                page("デバイス情報", "about");
+                page("外観", "look");
+                add("画面消灯", duration(timeout(false)), "page:interval");
+                system("言語と地域", Locale.getDefault().getDisplayLanguage(), Settings.ACTION_LOCALE_SETTINGS);
+                system("キーボード", Settings.ACTION_INPUT_METHOD_SETTINGS);
+                system("日付と時刻", host.clockText(), Settings.ACTION_DATE_SETTINGS);
+                info("タイムゾーン", TimeZone.getDefault().getID());
+                system("プライバシー", Settings.ACTION_PRIVACY_SETTINGS);
+                system("セキュリティ", Settings.ACTION_SECURITY_SETTINGS);
+                system("法的情報", Settings.ACTION_SHOW_REGULATORY_INFO);
                 break;
             case "about":
-                info("Производитель", Build.MANUFACTURER);
-                info("Модель", Build.MODEL);
+                info("メーカー", Build.MANUFACTURER);
+                info("モデル", Build.MODEL);
                 info("Android", Build.VERSION.RELEASE);
-                info("Версия API", Integer.toString(Build.VERSION.SDK_INT));
-                info("Обновление безопасности", Build.VERSION.SECURITY_PATCH);
-                info("Архитектура", Build.SUPPORTED_ABIS[0]);
+                info("APIバージョン", Integer.toString(Build.VERSION.SDK_INT));
+                info("セキュリティ更新", Build.VERSION.SECURITY_PATCH);
+                info("アーキテクチャ", Build.SUPPORTED_ABIS[0]);
                 ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
                 host.getSystemService(ActivityManager.class).getMemoryInfo(memory);
-                info("Оперативная память", Formatter.formatFileSize(host, memory.totalMem));
-                info("Доступно ОЗУ", Formatter.formatFileSize(host, memory.availMem));
+                info("メモリ", Formatter.formatFileSize(host, memory.totalMem));
+                info("空きメモリ", Formatter.formatFileSize(host, memory.availMem));
                 try {
                     info("altvOS", host.getPackageManager().getPackageInfo(host.getPackageName(), 0).versionName);
                 } catch (PackageManager.NameNotFoundException ignored) { }
-                system("Сведения Android", Settings.ACTION_DEVICE_INFO_SETTINGS);
+                system("Android情報", Settings.ACTION_DEVICE_INFO_SETTINGS);
                 break;
             case "accounts":
-                if (!W2) system("Профили", "android.settings.USER_SETTINGS");
-                system("Аккаунты и синхронизация", Settings.ACTION_SYNC_SETTINGS);
-                system("Добавить аккаунт", Settings.ACTION_ADD_ACCOUNT);
+                if (!W2) system("プロフィール", "android.settings.USER_SETTINGS");
+                system("アカウントと同期", Settings.ACTION_SYNC_SETTINGS);
+                system("アカウントを追加", Settings.ACTION_ADD_ACCOUNT);
                 break;
             case "wall":
                 Wallpapers wall = host.walls;
-                add("Обои", on(wall.enabled()), "wall:enabled");
+                add("壁紙", on(wall.enabled()), "wall:enabled");
                 toggle("Top Shelf", "shelf");
-                add("Источник", wall.local() ? "Мои фото" : "Wallhaven", "wall:source");
-                add("Выбрать с диска", wall.value("count") + " / 12", "wall:pick");
-                if (!wall.local()) add("Категория", WallpaperPolicy.CATEGORIES[wall.value("category")], "wall:category");
-                add("Смена обоев", WallpaperPolicy.PERIODS[wall.value("interval")], "wall:interval");
-                add("Затемнение", wall.value("dim") * 10 + " %", "wall:dim");
-                if (!wall.local() || wall.value("count") > 1) add("Следующие обои", "", "wall:next");
+                add("ソース", wall.local() ? "自分の写真" : "Wallhaven", "wall:source");
+                add("ストレージから選択", wall.value("count") + " / 12", "wall:pick");
+                if (!wall.local()) add("カテゴリ", WallpaperPolicy.CATEGORIES[wall.value("category")], "wall:category");
+                add("壁紙の切り替え", WallpaperPolicy.PERIODS[wall.value("interval")], "wall:interval");
+                add("暗さ", wall.value("dim") * 10 + " %", "wall:dim");
+                if (!wall.local() || wall.value("count") > 1) add("次の壁紙", "", "wall:next");
                 break;
             case "look":
                 toggleLite();
-                toggle("Рекомендации Top Shelf", "shelf");
-                toggle("Фирменный фон YouTube", "youtube");
-                toggle("Стеклянная панель Dock", "glass");
-                toggle("Увеличение плиток", "zoom");
-                toggle("Часы на главном экране", "clock");
-                add("Фото из профиля Android", on(prefs.getBoolean("photo", false)
+                toggle("Top Shelfのおすすめ", "shelf");
+                toggle("YouTube背景", "youtube");
+                toggle("ガラスDock", "glass");
+                toggle("タイル拡大", "zoom");
+                toggle("ホーム画面の時計", "clock");
+                add("Androidプロフィール写真", on(prefs.getBoolean("photo", false)
                         && host.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED), "toggle:photo");
-                system("Разрешения altvOS", "app:" + host.getPackageName());
+                system("altvOSの権限", "app:" + host.getPackageName());
                 break;
             case "media":
                 Display.Mode mode = host.getWindowManager().getDefaultDisplay().getMode();
-                system("Экран", mode.getPhysicalWidth() + " × " + mode.getPhysicalHeight(), Settings.ACTION_DISPLAY_SETTINGS);
-                info("Частота обновления", String.format(Locale.getDefault(), "%.2f Гц", mode.getRefreshRate()));
-                info("Поддержка HDR", host.getWindowManager().getDefaultDisplay().getHdrCapabilities()
-                        .getSupportedHdrTypes().length > 0 ? "Есть" : "Не заявлена");
+                system("画面", mode.getPhysicalWidth() + " × " + mode.getPhysicalHeight(), Settings.ACTION_DISPLAY_SETTINGS);
+                info("リフレッシュレート", String.format(Locale.getDefault(), "%.2f Hz", mode.getRefreshRate()));
+                info("HDR対応", host.getWindowManager().getDefaultDisplay().getHdrCapabilities()
+                        .getSupportedHdrTypes().length > 0 ? "あり" : "非対応");
                 int volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
                 int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                add("Громкость", volume + " / " + max, audio.isVolumeFixed() ? "" : "volume");
-                system("Параметры звука", Settings.ACTION_SOUND_SETTINGS);
-                system("Трансляция экрана", Settings.ACTION_CAST_SETTINGS);
-                system("Видео и звук SlimBOX", "vendor");
+                add("音量", volume + " / " + max, audio.isVolumeFixed() ? "" : "volume");
+                system("音声設定", Settings.ACTION_SOUND_SETTINGS);
+                system("画面キャスト", Settings.ACTION_CAST_SETTINGS);
+                system("SlimBOXの映像と音声", "vendor");
                 break;
             case "sleep": sleepRows(); break;
             case "interval": intervalRows(); break;
             case "notifications":
-                system("Уведомления Android", "android.settings.NOTIFICATION_SETTINGS");
-                info("Уведомления altvOS", on(host.getSystemService(NotificationManager.class).areNotificationsEnabled()));
-                system("Не беспокоить", "android.settings.ZEN_MODE_SETTINGS");
-                system("Доступ к уведомлениям", Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-                page("Приложения", "apps");
+                system("Androidの通知", "android.settings.NOTIFICATION_SETTINGS");
+                info("altvOSの通知", on(host.getSystemService(NotificationManager.class).areNotificationsEnabled()));
+                system("おやすみモード", "android.settings.ZEN_MODE_SETTINGS");
+                system("通知へのアクセス", Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+                page("アプリ", "apps");
                 break;
             case "remotes":
-                system("Bluetooth и сопряжение", Settings.ACTION_BLUETOOTH_SETTINGS);
-                system("Физическая клавиатура", Settings.ACTION_HARD_KEYBOARD_SETTINGS);
-                system("Устройства и HDMI-CEC", "vendor");
+                system("Bluetoothとペアリング", Settings.ACTION_BLUETOOTH_SETTINGS);
+                system("物理キーボード", Settings.ACTION_HARD_KEYBOARD_SETTINGS);
+                system("デバイスとHDMI-CEC", "vendor");
                 for (int id : InputDevice.getDeviceIds()) {
                     InputDevice device = InputDevice.getDevice(id);
                     if (device != null && !device.isVirtual() && (Build.VERSION.SDK_INT < 29 || device.isExternal()))
-                        info("Устройство", device.getName());
+                        info("デバイス", device.getName());
                 }
                 break;
             case "access":
-                system("Специальные возможности", Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                system("Субтитры", Settings.ACTION_CAPTIONING_SETTINGS);
-                system("Размер текста", "android.settings.FONT_SIZE");
+                system("ユーザー補助", Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                system("字幕", Settings.ACTION_CAPTIONING_SETTINGS);
+                system("文字サイズ", "android.settings.FONT_SIZE");
                 break;
             case "apps":
-                system("Все приложения Android", Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
-                system("Приложения по умолчанию", Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
-                system("Домашний экран", Settings.ACTION_HOME_SETTINGS);
+                system("Androidの全アプリ", Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
+                system("デフォルトアプリ", Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
+                system("ホーム画面", Settings.ACTION_HOME_SETTINGS);
                 system("altvOS", "app:" + host.getPackageName());
                 LauncherActivity.AppEntry[] apps = host.installedApps();
                 java.util.Arrays.sort(apps, (a,b) -> a.title.compareToIgnoreCase(b.title));
@@ -362,26 +362,26 @@ final class DeviceSettings {
             case "network": network(); break;
             case "storage": storage(); break;
             case "system":
-                page("Об этом устройстве", "about");
-                add("Мастер первоначальной настройки", "altvOS", "setup");
-                add("Проверить обновления", "altvOS", "update");
-                add("Автопроверка обновлений altvOS", on(UpdateJob.enabled(host)), "toggle:autoUpdates");
-                system("Обновление системы", "android.settings.SYSTEM_UPDATE_SETTINGS");
-                system("Безопасность", Settings.ACTION_SECURITY_SETTINGS);
-                system("Настройки SlimBOX", "vendor");
-                system("Параметры разработчика", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
-                info("Перезагрузка и сброс", "В меню Android");
+                page("デバイス情報", "about");
+                add("初期セットアップ", "altvOS", "setup");
+                add("更新を確認", "altvOS", "update");
+                add("altvOS更新を自動確認", on(UpdateJob.enabled(host)), "toggle:autoUpdates");
+                system("システム更新", "android.settings.SYSTEM_UPDATE_SETTINGS");
+                system("セキュリティ", Settings.ACTION_SECURITY_SETTINGS);
+                system("SlimBOX設定", "vendor");
+                system("開発者向けオプション", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                info("再起動とリセット", "Androidメニュー内");
                 break;
         }
         if (!page.equals("root") && !page.equals("interval"))
-            system("Все настройки Android", Settings.ACTION_SETTINGS);
+            system("Androidの全設定", Settings.ACTION_SETTINGS);
     }
 
     Row[] list(String page) {
         rows.clear();
         try { populate(page); }
         catch (RuntimeException unavailable) {
-            add("Настройки Android", "", Settings.ACTION_SETTINGS);
+            add("Android設定", "", Settings.ACTION_SETTINGS);
         }
         return rows.toArray(new Row[0]);
     }

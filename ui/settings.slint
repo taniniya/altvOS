@@ -139,14 +139,14 @@ export component Preferences inherits Rectangle {
     }
     if root.interval || root.rows[root.selected].action=="page:interval": Text {
         x:root.u*0.93; y:root.u*7.1; width:root.u*7.42;
-        text:"Экран отключается, если вы не пользуетесь приставкой в течение выбранного времени. Таймер сна устройства действует отдельно."
-            + (root.interval ? " Чем дольше экран остаётся включённым, тем больше энергии он потребляет." : "");
+        text:"選んだ時間操作がないと画面が消えます。端末のスリープタイマーとは別に動作します。"
+            + (root.interval ? " 画面が長く点いているほど、消費電力が増えます。" : "");
         color:#fffaf0; horizontal-alignment:center; wrap:word-wrap;
         font-size:root.u*0.238; font-weight:500;
     }
     if root.rows[root.selected].action=="volume": Text {
         x:root.u*0.4;y:root.u*6.9;width:root.u*8;
-        text:"Громкость меняется стрелками влево и вправо";
+        text:"音量は左右キーで変更できます";
         color:#fffb;horizontal-alignment:center;font-size:root.u*0.235;
     }
     if root.progress<0.66: SettingsList {
