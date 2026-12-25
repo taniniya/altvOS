@@ -1288,7 +1288,7 @@ export component Launcher inherits Window {
         ]: Rectangle {
             x: root.unit*(3.55 + i*0.36); y: root.unit*0.32;
             width: root.unit*0.34; height: self.width; border-radius: self.width/2;
-            background: touch.pressed ? #5b7c99b3 : transparent;
+            background: ftouch.pressed ? #5b7c99b3 : transparent;
             Text { text: btn.label; color: white; font-size: root.unit*0.2;
                 horizontal-alignment: center; vertical-alignment: center; }
             ftouch := TouchArea { clicked => { root.feature-action(btn.act); } }
