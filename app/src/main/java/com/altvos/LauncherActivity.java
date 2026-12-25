@@ -93,6 +93,9 @@ public final class LauncherActivity extends NativeActivity {
         if (request == Assistant.REQUEST_MIC && assistant != null && assistant.isOpen()
                 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
             assistant.startListening();
+        if ((request == MuseGadget.REQUEST_BLE || request == MuseGadget.REQUEST_MIC_CALL)
+                && museGadget != null)
+            museGadget.onPermissionResult(request, results);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -211,6 +214,12 @@ public final class LauncherActivity extends NativeActivity {
 
     // ---- altvOS fork features (recent / screensaver / Muse / media / speaker) ----
     private Assistant assistant;
+    private MuseGadget museGadget;
+
+    synchronized MuseGadget museGadget() {
+        if (museGadget == null) museGadget = new MuseGadget(this);
+        return museGadget;
+    }
     private MediaCard mediaCard;
     private Speaker speaker;
     private volatile boolean saverOn;
@@ -363,6 +372,8 @@ public final class LauncherActivity extends NativeActivity {
         firstCatalogue = new java.util.concurrent.FutureTask<>(this::queryApps);
         new Thread(firstCatalogue, "altvos-catalogue").start();
         super.onCreate(state);
+        // Load any saved Muse pairing and connect the gadget link early.
+        museGadget();
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_DREAMING_STARTED);
         registerReceiver(sleepReceiver, filter);

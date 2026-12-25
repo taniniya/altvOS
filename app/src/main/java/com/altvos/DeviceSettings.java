@@ -384,7 +384,8 @@ final class DeviceSettings {
                 add(t("settings.setup"), "altvOS", "setup");
                 add(t("settings.auto_updates"), on(UpdateJob.enabled(host)), "toggle:autoUpdates");
                 add(t("settings.check_updates"), "altvOS", "update");
-                add("Muse API", Assistant.apiKey(host).isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "muse:apikey");
+                add(t("settings.muse_pair"), host.museGadget().settingsValue(), "muse:pair");
+                add(t("settings.openrouter_key"), Assistant.apiKey(host).isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "muse:apikey");
                 system(t("settings.system_update"), "android.settings.SYSTEM_UPDATE_SETTINGS");
                 system(t("settings.security"), Settings.ACTION_SECURITY_SETTINGS);
                 system(t("settings.slimbox"), "vendor");
@@ -420,6 +421,7 @@ final class DeviceSettings {
             if (action.equals("saver:now")) { host.startScreensaver(); return true; }
             if (action.equals("media:permission")) { host.mediaCard().requestPermission(); return true; }
             if (action.equals("speaker:toggle")) { host.toggleSpeaker(); return true; }
+            if (action.equals("muse:pair")) { host.museGadget().promptPairing(); return true; }
             if (action.equals("muse:apikey")) { Assistant.promptApiKey(host); return true; }
             if (action.startsWith("language:")) {
                 Language.choose(action.substring(9), Locale.getDefault());

@@ -56,13 +56,48 @@ final class Assistant {
     private volatile int session;
     private SpeechRecognizer recognizer; // UI thread only
 
-    Assistant(LauncherActivity host) { this.host = host; }
+    Assistant(LauncherActivity host) {
+        this.host = host;
+        // Real Muse (paired gadget) voice call feeds the same overlay:
+        // transcript becomes the reply subtitle, phases drive the mic state.
+        host.museGadget().setListener(new MuseGadget.Listener() {
+            @Override public void onTranscript(String text, boolean done) {
+                if (shown && text != null && !text.isEmpty()) reply = text;
+            }
+            @Override public void onCallPhase(String phase) {
+                if (!shown) return;
+                hearing = "listening".equals(phase);
+                if ("connecting".equals(phase)) reply = "Museに接続中…";
+                else if ("listening".equals(phase)
+                        && (reply.isEmpty() || reply.startsWith("Museに接続中")
+                        || reply.startsWith("Muse VMを起こして")))
+                    reply = "聞いています…";
+            }
+            @Override public void onCallEnded(String reason) {
+                hearing = false;
+                if (shown && (reply.isEmpty() || reply.startsWith("聞いています")
+                        || reply.startsWith("Museに接続中")
+                        || reply.startsWith("あと")))
+                    reply = "通話を終了しました。マイクボタンでもう一度話せます。"
+                            + "文字入力のローカルコマンドも使えます。" + EXAMPLES;
+            }
+            @Override public void onStatus(String status) {
+                if (shown && host.museGadget().isInCall() && status != null
+                        && (status.startsWith("あと") || status.startsWith("Muse VMを起こして")))
+                    reply = status;
+            }
+        });
+    }
 
     public void open() {
         if (shown) return;
         shown = true;
         user = "";
-        if (granted()) {
+        if (host.museGadget().isPaired()) {
+            // Paired: opening the overlay starts the real Muse voice call.
+            reply = "Museに接続中…";
+            startListening();
+        } else if (granted()) {
             reply = "聞いています…";
             startListening();
         } else {
@@ -78,6 +113,7 @@ final class Assistant {
     public void close() {
         shown = false;
         hearing = false;
+        host.museGadget().stopVoiceCall();
         generation++;
         session++;
         host.runOnUiThread(this::destroyRecognizer);
@@ -95,6 +131,20 @@ final class Assistant {
 
     public void startListening() {
         shown = true;
+        if (host.museGadget().isPaired()) {
+            // Mic button / voice-assist key: realtime Muse voice call.
+            // Local commands stay available through the text input path.
+            if (host.museGadget().isInCall()) return;
+            session++;
+            host.runOnUiThread(this::destroyRecognizer);
+            user = "";
+            hearing = false;
+            reply = "Museに接続中…";
+            if (!host.museGadget().startVoiceCall())
+                reply = "Muse通話を開始できませんでした。文字入力でコマンドを送ってください。"
+                        + EXAMPLES;
+            return;
+        }
         if (!granted()) {
             hearing = false;
             reply = "マイクの許可が必要です。許可するか、文字入力でコマンドを送ってください。" + EXAMPLES;
@@ -111,7 +161,8 @@ final class Assistant {
         }
         final int mine = ++session;
         hearing = true;
-        reply = "聞いています…";
+        reply = "聞いています…（本物のMuseとは未ペアリングです。"
+                + "設定→システム→「本物のMuseとペアリング」から接続できます）";
         host.runOnUiThread(() -> {
             if (mine != session || !shown) return;
             destroyRecognizer();
@@ -218,6 +269,7 @@ final class Assistant {
 
     public void submitText(String text) {
         if (text == null || text.trim().isEmpty()) return;
+        host.museGadget().stopVoiceCall();
         shown = true;
         hearing = false;
         session++;
@@ -227,6 +279,7 @@ final class Assistant {
     }
 
     public void promptText() {
+        host.museGadget().stopVoiceCall();
         session++;
         hearing = false;
         host.runOnUiThread(this::destroyRecognizer);
@@ -241,7 +294,7 @@ final class Assistant {
     }
 
     public static void promptApiKey(LauncherActivity host) {
-        showEditor(host, "OpenRouter APIキー",
+        showEditor(host, Language.t("settings.openrouter_key"),
                 "質問への回答に使います。キーはこの端末内にのみ保存されます。"
                         + "空欄で保存するか「削除」を押すと消えます。",
                 "sk-or-...", apiKey(host), true, "保存", "削除",
@@ -264,7 +317,7 @@ final class Assistant {
 
     // Same dialog shape as QuickControls.editor: the launcher window itself
     // cannot take text input, so the dialog window re-enables the IME.
-    private static void showEditor(LauncherActivity host, String title, String message,
+    static void showEditor(LauncherActivity host, String title, String message,
             String hint, String initial, boolean password, String positive,
             String neutral, Runnable neutralAction, Consumer<String> done) {
         host.runOnUiThread(() -> {
@@ -629,7 +682,8 @@ final class Assistant {
     private void askAi(String text) {
         String key = apiKey(host);
         if (key.isEmpty()) {
-            reply = "その質問にはAPIキーが必要です。OpenRouterのキーを登録すると答えられます。"
+            reply = "その質問には、本物のMuseとのペアリング（設定→システム）"
+                    + "か、OpenRouterのAPIキー登録が必要です。"
                     + EXAMPLES;
             return;
         }
