@@ -55,6 +55,9 @@ android {
                 "META-INF/*.SF",
                 "META-INF/*.DSA",
                 "META-INF/*.RSA",
+                // Multi-release JAR entries (Bouncy Castle / JSpecify)
+                // collide and are unused on Android.
+                "META-INF/versions/**",
             )
         }
     }
