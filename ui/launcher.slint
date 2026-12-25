@@ -728,7 +728,7 @@ export component Launcher inherits Window {
     }
 
     // Keep the grid alive for Back, but stop painting it under the opaque menu.
-    out property <bool> settings-opaque: settings-title!="" && !launching && settings-open>=1;
+    out property <bool> settings-opaque: !saver-on && settings-title!="" && !launching && settings-open>=1;
     Rectangle {
         visible:!root.settings-opaque;
         width:root.width; height:root.height;
@@ -754,14 +754,14 @@ export component Launcher inherits Window {
         width:root.width; height:root.height;
         background: @linear-gradient(180deg, #00000033, #00000000 32%, #00000059 88%);
     }
-    if root.gear && root.shelf-visible: Image {
+    if !root.saver-on && root.gear && root.shelf-visible: Image {
         source:root.gear-art;
         width:root.unit*2.5*root.expansion;height:self.width;
         x:(root.width - self.width)/2;y:root.unit*3.27 - self.height/2;
         opacity:root.fading ? 0 : 1;
         animate opacity {duration:160ms;easing:ease-out;}
     }
-    if !root.gear && !root.youtube && root.shelf-visible && root.hero < root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width>0: Image {
+    if !root.saver-on && !root.gear && !root.youtube && root.shelf-visible && root.hero < root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width>0: Image {
         source: root.applications[root.hero].icon;
         width: root.unit*3.1*root.expansion;
         height: root.unit*2.9*root.expansion;
@@ -771,14 +771,14 @@ export component Launcher inherits Window {
         opacity: root.fading ? 0.1 : 1;
         animate opacity {duration: root.fading ? 0ms : 190ms;}
     }
-    if !root.gear && !root.youtube && root.shelf-visible && root.hero<root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width==0: Text {
+    if !root.saver-on && !root.gear && !root.youtube && root.shelf-visible && root.hero<root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width==0: Text {
         text:root.applications[root.hero].title;
         y:root.height*0.33;
         width:root.width;
         color:white;font-size:root.unit*0.60;
         horizontal-alignment:center;
     }
-    if root.youtube && !root.playing && !root.show-cards && root.stories.length>0 && root.shelf-visible && !root.modal && !root.moving && !root.profile-focused: Rectangle {
+    if !root.saver-on && root.youtube && !root.playing && !root.show-cards && root.stories.length>0 && root.shelf-visible && !root.modal && !root.moving && !root.profile-focused: Rectangle {
         width:hint.preferred-width + root.unit*0.85; height:root.unit*0.54;
         x:(root.width - self.width)/2; y:root.unit*5.44;
         border-radius:self.height/2; background:#101210b0;
@@ -794,7 +794,7 @@ export component Launcher inherits Window {
             color:#fffd;font-size:root.unit*0.265;
         }
     }
-    if root.show-cards: Rectangle {
+    if !root.saver-on && root.show-cards: Rectangle {
         visible: root.shelf-visible;
         // A stable shelf can be composited with a changing alpha in one draw.
         // Clip the cache to the screen, including the zoomed captions.
@@ -866,15 +866,16 @@ export component Launcher inherits Window {
             }
         }
     }
-    if !root.glass-ready && root.softness>0: Image {
+    if !root.saver-on && !root.glass-ready && root.softness>0: Image {
         source:root.soft-artwork;
         width:root.width;height:root.height;opacity:root.softness;
     }
-    if !root.glass-ready && root.dimming>0: Rectangle {
+    if !root.saver-on && !root.glass-ready && root.dimming>0: Rectangle {
         background: #100e12bb;
         opacity: root.dimming;
     }
     Image {
+        visible: !root.saver-on;
         source: root.masks[7]; colorize:black;
         opacity: 0.52 - 0.12 * root.dimming + 0.09 * root.art;
         width: dock.width * 1.075;
@@ -882,12 +883,13 @@ export component Launcher inherits Window {
         x: (root.width - self.width) / 2;
         y: dock.y - dock.height * 0.26;
     }
-    if root.enable-glass && !root.glass-ready && root.es2-dock.width==0 && root.art>0 && root.dimming<1: Image {
+    if !root.saver-on && root.enable-glass && !root.glass-ready && root.es2-dock.width==0 && root.art>0 && root.dimming<1: Image {
         source: @image-url("dock-art.png");
         x: dock.x; y: dock.y; width: dock.width; height: dock.height;
         opacity: root.art * (1 - root.dimming);
     }
     dock := Image {
+        visible: !root.saver-on;
         source: root.enable-glass && root.glass-ready ? root.glass
             : root.enable-glass && root.es2-dock.width>0 ? root.es2-dock : @image-url("dock.png");
         image-fit: fill;
@@ -923,7 +925,7 @@ export component Launcher inherits Window {
         animate x, y { duration: root.moving ? 160ms : 0ms; easing:ease-out; }
         emphasis: entry.slot<root.columns ? root.dock-emphasis : 1;
         selected: entry.slot == root.focused-index;
-        visible: !(self.launching && root.captured && !root.preparing-menu)
+        visible: !root.saver-on && !(self.launching && root.captured && !root.preparing-menu)
             && self.y > -self.height*1.5 && self.y < root.height + self.height*0.2;
         if entry.slot==root.focused-index && root.shelf-visible: Text {
             text: root.moving ? "↔  " + entry.title + "  ↕" : entry.title; color:white; horizontal-alignment:center;
@@ -932,12 +934,12 @@ export component Launcher inherits Window {
         }
         TouchArea { clicked => { root.open-app(entry.slot); } }
     }
-    if root.recent-count>0 && root.focused-row>=1 && root.settings-title=="" && root.quick<0: Text {
+    if !root.saver-on && root.recent-count>0 && root.focused-row>=1 && root.settings-title=="" && root.quick<0: Text {
         text: root.copy-recent; color: #ffffffb3; font-size: root.unit*0.24; font-weight: 600;
         x: (root.width - root.step * root.columns + root.step - root.tile-width) / 2;
         y: root.grid-top + root.pitch - root.unit*0.42;
     }
-    if root.applications.length == 0: Text {
+    if !root.saver-on && root.applications.length == 0: Text {
         y: root.grid-top;
         height: root.tile-height;
         text: root.hidden-names.length>0 ? root.copy-hidden-all : root.copy-no-apps;
@@ -946,11 +948,11 @@ export component Launcher inherits Window {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if root.entrance<1: Rectangle {
+    if !root.saver-on && root.entrance<1: Rectangle {
         background:@linear-gradient(160deg,#102a37,#071014);
         opacity:(1 - root.entrance)*0.84;
     }
-    if root.expanded: Rectangle {
+    if !root.saver-on && root.expanded: Rectangle {
         background:@linear-gradient(180deg,transparent 52%,#000c);
         Text {text:root.stories[root.trailer].title;
             x:root.unit*0.8;y:root.unit*6.35;width:root.unit*14;
@@ -965,7 +967,7 @@ export component Launcher inherits Window {
             TouchArea {clicked=>{if i==1 {root.activate();} else {root.paused=!root.paused;}}}
         }
     }
-    if !root.expanded && root.focused-row == 0 && root.opened==0: Rectangle {
+    if !root.saver-on && !root.expanded && root.focused-row == 0 && root.opened==0: Rectangle {
         x: root.width - self.width - root.unit*0.42;
         y: root.unit*0.445;
         height:root.unit*root.clock-height;
@@ -997,7 +999,7 @@ export component Launcher inherits Window {
     out property <float> opened: panel>=0 ? max(0.004, slide) : slide;
     property <float> slide: panel>=0 ? 1 : 0;
     animate slide {duration:root.lite-mode ? 140ms : 230ms;easing:ease-out;}
-    if root.quick>=0: Rectangle {
+    if !root.saver-on && root.quick>=0: Rectangle {
         property <[string]> titles: root.quick-titles;
         background:root.optics-ready ? transparent : @linear-gradient(90deg, #0002, #0009);
         TouchArea {clicked=>{root.quick=-1;root.dismiss();}}
@@ -1049,7 +1051,7 @@ export component Launcher inherits Window {
         }
     }
     Rectangle {
-        visible:(root.opened>0 || root.priming) && root.quick<0;
+        visible:!root.saver-on && (root.opened>0 || root.priming) && root.quick<0;
         x:(1 - root.opened)*root.unit*0.8;
         width:root.width;height:root.height;
         // ES3 shades the controls inside the cropped glass texture.
@@ -1088,7 +1090,7 @@ export component Launcher inherits Window {
             }
         }
     }
-    if root.modal: AppMenu {
+    if !root.saver-on && root.modal: AppMenu {
         width:root.width;height:root.height;
         u:root.unit;tint:root.tint;
         restoring:root.hidden-index>=0;
@@ -1106,7 +1108,7 @@ export component Launcher inherits Window {
         @linear-gradient(170deg, #536670, #54565a 49%, #302e2c),
         @linear-gradient(100deg, #35576155, #0000 51%, #ab7a8240),
         @linear-gradient(23deg, #72532d50, #0000 47%));
-    if root.settings-title!="" || root.priming-menu: Preferences {
+    if !root.saver-on && (root.settings-title!="" || root.priming-menu): Preferences {
         // Zero opacity skips painting entirely. Prime one cached menu layer
         // at the lowest nonzero alpha, then fade it in over the moving tile.
         gear-art:root.gear-art;
@@ -1126,14 +1128,14 @@ export component Launcher inherits Window {
         navigate(dir)=>{root.setting(root.setting-index,dir);}
         move-selection(delta)=>{root.dismiss();root.setting-index=clamp(root.setting-index + delta,0,root.settings-rows.length - 1);}
     }
-    if root.message != "": Text {
+    if !root.saver-on && root.message != "": Text {
         y: root.unit * 0.5;
         text: root.message;
         color: white;
         font-size: root.text-unit * 0.25;
         horizontal-alignment: center;
     }
-    if root.launching && root.captured: Rectangle {
+    if !root.saver-on && root.launching && root.captured: Rectangle {
         width: root.width;
         height: root.height;
         property <float> progress: root.launch-progress;
@@ -1187,7 +1189,7 @@ export component Launcher inherits Window {
         TouchArea { }
     }
 
-    if root.setup-opacity>0: SetupScreen {
+    if !root.saver-on && root.setup-opacity>0: SetupScreen {
         width:root.width; height:root.height; opacity:root.setup-opacity;
         page:root.setup-page; title:root.setup-title; body:root.setup-body;
         primary:root.setup-button; icon:root.setup-icon; secondary:root.setup-secondary;
@@ -1196,7 +1198,7 @@ export component Launcher inherits Window {
         ok-hint:root.copy-setup-ok; languages:root.setup-languages; language:root.setup-language;
     }
 
-    if root.touch-remote && root.remote-collapsed: Rectangle {
+    if !root.saver-on && root.touch-remote && root.remote-collapsed: Rectangle {
         x: root.width - root.unit*2.2; y: root.height - root.unit*0.95;
         width: root.unit*2.0; height: root.unit*0.72;
         border-radius: self.height/2; background: #141c22d9;
@@ -1204,7 +1206,7 @@ export component Launcher inherits Window {
             horizontal-alignment: center; vertical-alignment: center; }
         TouchArea { clicked => { root.remote-collapsed = false; } }
     }
-    if root.touch-remote && !root.remote-collapsed: Rectangle {
+    if !root.saver-on && root.touch-remote && !root.remote-collapsed: Rectangle {
         x: root.remote-x; y: root.remote-y;
         width: root.unit*4.35; height: root.unit*6.15;
         border-radius: root.unit*0.32; background: #141c22d9;
@@ -1319,7 +1321,7 @@ export component Launcher inherits Window {
     }
 
     // Mic test panel: live level meter + peak.
-    if root.mic-open: Rectangle {
+    if !root.saver-on && root.mic-open: Rectangle {
         width: root.width; height: root.height; background: #00000066;
         TouchArea { clicked => { root.feature-action("mic-close"); } }
         Rectangle {
@@ -1394,7 +1396,7 @@ export component Launcher inherits Window {
         }
     }
     // Muse assistant overlay.
-    if root.muse-open: Rectangle {
+    if !root.saver-on && root.muse-open: Rectangle {
         width: root.width; height: root.height; background: #00000066;
         TouchArea { clicked => { root.feature-action("muse-close"); } }
         Rectangle {
@@ -1479,9 +1481,11 @@ export component Launcher inherits Window {
             background: @linear-gradient(90deg, transparent 0%, #7dd7ff 50%, transparent 100%);
         }
     }
-    // Screensaver: big clock over the wallpaper, any key/touch exits.
+    // Screensaver: wallpaper + clock (+ date) only. All chrome above is
+    // gated on !saver-on; this layer only adds a subtle dim for
+    // readability. Any key/touch exits.
     if root.saver-on: Rectangle {
-        width: root.width; height: root.height; background: #0000008c;
+        width: root.width; height: root.height; background: #00000040;
         Text { text: root.clock; color: white; font-size: root.unit*1.5; font-weight: 200;
             x: 0; width: parent.width; y: root.height*0.34; horizontal-alignment: center; }
         Text { text: root.today; color: #ffffffb3; font-size: root.unit*0.36;
