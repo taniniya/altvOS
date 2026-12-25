@@ -1,10 +1,21 @@
 plugins {
     id("com.android.application") version "8.9.2"
+    // Muse gadget protocol layer (com.altvos.muse) is Kotlin, ported from
+    // echo-muse. 2.0.21 pairs with AGP 8.9.2 / Gradle 8.11.1 / JDK 17.
+    id("org.jetbrains.kotlin.android") version "2.0.21"
 }
 
 dependencies {
     compileOnly("androidx.annotation:annotation:1.8.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
+    // Muse gadget connection (see NOTICE-muse-gadget.md). Bouncy Castle is
+    // ~8 MB in the APK; minify/shrink stays off for now because the Rust
+    // JNI surface and reflection-heavy protocol code are not yet covered by
+    // keep rules — revisit with R8 once the gadget path is device-verified.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80.2")
 }
 
 val allApks = providers.gradleProperty("allApks").orNull == "true"
@@ -23,8 +34,29 @@ android {
         applicationId = "com.altvos"
         minSdk = minimumAndroidApi
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.6.0"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA",
+            )
+        }
     }
 
     splits {
