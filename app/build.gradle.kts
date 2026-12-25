@@ -23,8 +23,8 @@ android {
         applicationId = "com.altvos"
         minSdk = minimumAndroidApi
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.4"
+        versionCode = 8
+        versionName = "0.4.5"
     }
 
     splits {
