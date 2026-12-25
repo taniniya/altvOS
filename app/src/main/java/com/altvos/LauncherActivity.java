@@ -90,6 +90,9 @@ public final class LauncherActivity extends NativeActivity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == SetupAssistant.REQUEST) setup.result();
         if (request == QuickControls.WIFI_PERMISSION) quick.afterPermission();
+        if (request == Assistant.REQUEST_MIC && assistant != null && assistant.isOpen()
+                && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
+            assistant.startListening();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -525,6 +528,7 @@ public final class LauncherActivity extends NativeActivity {
         walls.close();
         updates.destroy();
         preview.destroy();
+        if (speaker != null) speaker.stop();
         unregisterReceiver(sleepReceiver);
         shelf.close();
         super.onDestroy();
