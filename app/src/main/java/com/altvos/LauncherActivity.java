@@ -56,6 +56,7 @@ public final class LauncherActivity extends NativeActivity {
         if (page == null || page.equals("root")) return Language.t("settings");
         if (page.equals("interval")) return Language.t("settings.screen_off");
         if (page.equals("language")) return Language.t("settings.language");
+        if (page.equals("usericon")) return Language.t("settings.user_icon");
         String key = "settings." + page;
         String title = Language.t(key);
         return title.equals(key) ? Language.t("settings") : title;
@@ -106,6 +107,7 @@ public final class LauncherActivity extends NativeActivity {
         if (request == Wallpapers.PICK && result == RESULT_OK && data != null) walls.result(data);
         if (request == SetupAssistant.REQUEST) setup.result();
         if (request == ProfilePhoto.CHOOSE) profile.selected(result, data);
+        if (request == ProfilePhoto.CHOOSE_CUSTOM) profile.selectedCustom(result, data);
         updates.result(request, result);
         if (request == QuickControls.ADD) quick.result(result, data);
     }

@@ -28,12 +28,14 @@ import org.json.JSONObject;
 // Only an explicit chooser action may start interactive authentication.
 final class ProfilePhoto {
     static final int CHOOSE = 72;
+    static final int CHOOSE_CUSTOM = 73;
     private static final String GOOGLE = "com.google";
     private static final String ACCOUNT = "googlePhotoAccount";
     private static final String SCOPE = "oauth2:https://www.googleapis.com/auth/userinfo.profile";
     private final LauncherActivity host;
     private final SharedPreferences prefs;
     private final AtomicFile cache;
+    private final AtomicFile customCache;
     private final AtomicBoolean changed = new AtomicBoolean();
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             task -> new Thread(task, "profile-photo"));
@@ -47,12 +49,68 @@ final class ProfilePhoto {
         this.host = host;
         prefs = host.getPreferences(Activity.MODE_PRIVATE);
         cache = new AtomicFile(new File(host.getNoBackupFilesDir(), "google-photo.png"));
+        customCache = new AtomicFile(new File(host.getFilesDir(), "user-avatar.png"));
         // Test versions used an unscoped file. Never show it for another account.
         new File(host.getFilesDir(), "profile.photo").delete();
         new File(host.getFilesDir(), "profile.photo.tmp").delete();
     }
 
     boolean enabled() { return prefs.contains(ACCOUNT); }
+    boolean hasCustom() { return customCache.getBaseFile().exists(); }
+
+    void chooseCustom() {
+        host.runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE);
+            try { host.startActivityForResult(intent, CHOOSE_CUSTOM); }
+            catch (RuntimeException missing) {
+                try { host.startActivityForResult(
+                        intent.setAction(Intent.ACTION_GET_CONTENT), CHOOSE_CUSTOM); }
+                catch (RuntimeException ignored) { }
+            }
+        });
+    }
+
+    synchronized void selectedCustom(int result, Intent data) {
+        if (closed || result != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        android.net.Uri uri = data.getData();
+        long ticket = ++generation;
+        pending = worker.submit(() -> {
+            try (InputStream in = host.getContentResolver().openInputStream(uri)) {
+                if (in == null) return;
+                int[] next = decode(readAll(in, 20_000_000));
+                if (next == null) return;
+                synchronized (this) {
+                    if (ticket != generation) return;
+                    storeTo(customCache, next);
+                    publish(next);
+                }
+            } catch (IOException | RuntimeException ignored) { }
+        });
+    }
+
+    synchronized void setFromUrl(String address) {
+        if (closed) return;
+        long ticket = ++generation;
+        pending = worker.submit(() -> {
+            try {
+                int[] next = decode(download(address, null));
+                if (next == null) return;
+                synchronized (this) {
+                    if (ticket != generation) return;
+                    storeTo(customCache, next);
+                    publish(next);
+                }
+            } catch (IOException | RuntimeException ignored) { }
+        });
+    }
+
+    synchronized void clearCustom() {
+        customCache.delete();
+        cancelLoad();
+        publish(null);
+        resume();
+    }
 
     // The 0.4.0 flag grants access only to the local Contacts profile.
     boolean local() {
@@ -105,6 +163,17 @@ final class ProfilePhoto {
 
     synchronized void resume() {
         if (closed || choosing) return;
+        if (hasCustom()) {
+            if (pixels == null && (pending == null || pending.isDone())) {
+                long ticket = ++generation;
+                pending = worker.submit(() -> {
+                    try (InputStream input = customCache.openRead()) {
+                        publishIfCurrent(ticket, decode(readAll(input, 512_000)));
+                    } catch (IOException ignored) { }
+                });
+            }
+            return;
+        }
         String name = prefs.getString(ACCOUNT, null);
         if (name == null && !local()) {
             cancelLoad();
@@ -223,7 +292,12 @@ final class ProfilePhoto {
         if (data == null || data.length == 0) return null;
         Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
         if (bitmap == null) return null;
-        Bitmap scaled = Bitmap.createScaledBitmap(bitmap, 96, 96, true);
+        int side = Math.min(bitmap.getWidth(), bitmap.getHeight());
+        Bitmap cropped = Bitmap.createBitmap(bitmap,
+                (bitmap.getWidth() - side) / 2, (bitmap.getHeight() - side) / 2, side, side);
+        if (cropped != bitmap) bitmap.recycle();
+        Bitmap scaled = Bitmap.createScaledBitmap(cropped, 96, 96, true);
+        if (scaled != cropped) cropped.recycle();
         if (scaled != bitmap) bitmap.recycle();
         int[] out = new int[96 * 96];
         scaled.getPixels(out, 0, 96, 0, 0, 96, 96);
@@ -231,15 +305,17 @@ final class ProfilePhoto {
         return out;
     }
 
-    private void store(int[] next) {
+    private void store(int[] next) { storeTo(cache, next); }
+
+    private void storeTo(AtomicFile file, int[] next) {
         Bitmap bitmap = Bitmap.createBitmap(next, 96, 96, Bitmap.Config.ARGB_8888);
         FileOutputStream out = null;
         try {
-            out = cache.startWrite();
+            out = file.startWrite();
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException();
-            cache.finishWrite(out);
+            file.finishWrite(out);
         } catch (IOException ignored) {
-            if (out != null) cache.failWrite(out);
+            if (out != null) file.failWrite(out);
         } finally {
             bitmap.recycle();
         }
@@ -255,7 +331,7 @@ final class ProfilePhoto {
             int code = connection.getResponseCode();
             if (code != 200) throw new IOException("http " + code);
             try (InputStream in = connection.getInputStream()) {
-                return readAll(in, 512_000);
+                return readAll(in, 20_000_000);
             }
         } finally {
             connection.disconnect();

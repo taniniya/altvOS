@@ -361,9 +361,23 @@ final class DeviceSettings {
                 add(t("settings.saver"), on(prefs.getBoolean("saver", true)), "toggle:saver");
                 add(t("settings.saver_minutes"), prefs.getInt("saverMinutes", 5) + " " + t("settings.minutes"), "saver:minutes");
                 add(t("settings.saver_now"), "", "saver:now");
+                add(t("settings.user_icon"),
+                        host.profile.hasCustom() ? t("settings.user_icon_custom")
+                                : host.profile.enabled() || host.profile.local()
+                                ? t("settings.profile_photo") : on(false), "page:usericon");
                 add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
                         on(host.profile.enabled() || host.profile.local()), "toggle:photo");
                 system(t("settings.permissions"), "app:" + host.getPackageName());
+                break;
+            case "usericon":
+                add(t("settings.user_icon_gallery"), "", "avatar:gallery");
+                String[][] avatarItems = host.walls.serverItems();
+                if (avatarItems.length == 0)
+                    info(t("settings.user_icon_server"), t("settings.wall_server_empty"));
+                for (int i = 0; i < avatarItems.length; i++)
+                    add(avatarItems[i][0], t("settings.user_icon_server"), "avatar:server:" + i);
+                if (host.profile.hasCustom())
+                    add(t("settings.user_icon_clear"), "", "avatar:clear");
                 break;
             case "icon":
                 for (String[] icon : ICONS)
@@ -453,6 +467,23 @@ final class DeviceSettings {
     boolean apply(String action, int direction) {
         try {
             if (action.startsWith("icon:")) { applyIcon(action.substring(5)); return true; }
+            if (action.equals("avatar:gallery")) { host.profile.chooseCustom(); return true; }
+            if (action.equals("avatar:clear")) { host.profile.clearCustom(); return true; }
+            if (action.startsWith("avatar:server:")) {
+                int i = Integer.parseInt(action.substring(14));
+                String[][] items = host.walls.serverItems();
+                if (i >= 0 && i < items.length) {
+                    String path = items[i][1];
+                    String address = path.startsWith("http") ? path
+                            : host.walls.serverUrl() + path;
+                    String token = host.walls.serverToken();
+                    if (!token.isEmpty())
+                        address += (address.contains("?") ? "&" : "?") + "token="
+                                + android.net.Uri.encode(token);
+                    host.profile.setFromUrl(address);
+                }
+                return true;
+            }
             if (action.startsWith("wall:")) return host.walls.apply(action.substring(5), direction);
             if (action.equals("saver:minutes")) {
                 int[] choices = {1, 3, 5, 10, 15, 30};

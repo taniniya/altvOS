@@ -120,6 +120,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
         <activity-alias
             android:name=".IconMono"
@@ -142,6 +143,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
         <activity-alias
             android:name=".IconGradient"
@@ -164,6 +166,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
         <activity-alias
             android:name=".IconMad"
@@ -186,6 +189,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
         <activity-alias
             android:name=".IconChristmas"
@@ -208,6 +212,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
         <activity-alias
             android:name=".IconMuse"
@@ -230,6 +235,7 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="altvos" />
         </activity-alias>
     </application>
 </manifest>
