@@ -1404,15 +1404,25 @@ export component Launcher inherits Window {
         Text { text: root.media-artist; color: #ffffffa6; font-size: root.unit*0.2;
             x: root.unit*1.08; y: root.unit*0.52; width: root.unit*2.5; overflow: elide; }
         for btn[i] in [
-            {label: "⏮", act: "media-prev"},
-            {label: root.media-playing ? "⏸" : "▶", act: "media-toggle"},
-            {label: "⏭", act: "media-next"},
+            {kind: 0, act: "media-prev"},
+            {kind: root.media-playing ? 2 : 1, act: "media-toggle"},
+            {kind: 3, act: "media-next"},
         ]: Rectangle {
-            x: root.unit*(3.55 + i*0.36); y: root.unit*0.32;
-            width: root.unit*0.34; height: self.width; border-radius: self.width/2;
-            background: ftouch.pressed ? #5b7c99b3 : transparent;
-            Text { text: btn.label; color: white; font-size: root.unit*0.2;
-                horizontal-alignment: center; vertical-alignment: center; }
+            x: root.unit*(3.52 + i*0.37); y: root.unit*0.3;
+            width: root.unit*0.36; height: self.width; border-radius: self.width/2;
+            background: ftouch.pressed ? #ffffff40 : #ffffff1a;
+            // Simple monochrome drawn transport icons (no emoji glyphs).
+            Path {
+                x: parent.width*0.24; y: parent.height*0.24;
+                width: parent.width*0.52; height: parent.height*0.52;
+                viewbox-width: 24; viewbox-height: 24;
+                commands: btn.kind==0 ? "M6 5V19 M19 5.5L9.5 12L19 18.5Z"
+                    : btn.kind==1 ? "M8 5.5L18.5 12L8 18.5Z"
+                    : btn.kind==2 ? "M7 5H10.2V19H7Z M13.8 5H17V19H13.8Z"
+                    : "M18 5V19 M5 5.5L14.5 12L5 18.5Z";
+                fill: white; stroke: white; stroke-width: 1.6px;
+                stroke-line-join: round; stroke-line-cap: round;
+            }
             ftouch := TouchArea { clicked => { root.feature-action(btn.act); } }
         }
     }
@@ -1430,8 +1440,22 @@ export component Launcher inherits Window {
                 x: root.unit*7.35; y: root.unit*0.32; width: root.unit*0.72; height: self.width;
                 border-radius: self.width/2;
                 background: root.muse-listening ? #ff453a : #3a4a5580;
-                Text { text: "🎙"; font-size: root.unit*0.34;
-                    horizontal-alignment: center; vertical-alignment: center; }
+                // Drawn mic (no emoji glyph).
+                Rectangle {
+                    x: (parent.width - root.unit*0.18)/2; y: root.unit*0.14;
+                    width: root.unit*0.18; height: root.unit*0.32;
+                    border-radius: self.width/2; background: white;
+                }
+                Rectangle {
+                    x: (parent.width - root.unit*0.4)/2; y: root.unit*0.32;
+                    width: root.unit*0.4; height: root.unit*0.26;
+                    border-radius: self.width/2; border-width: root.unit*0.04;
+                    border-color: white; background: transparent;
+                }
+                Rectangle {
+                    x: (parent.width - root.unit*0.04)/2; y: root.unit*0.56;
+                    width: root.unit*0.04; height: root.unit*0.1; background: white;
+                }
                 TouchArea { clicked => { root.feature-action("muse-listen"); } }
             }
             if root.muse-user!="": Rectangle {
