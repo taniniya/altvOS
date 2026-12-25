@@ -3,7 +3,7 @@ import {SetupScreen} from "setup.slint";
 import {Preferences, SettingRow, SettingsPage} from "settings.slint";
 export {SettingRow, Lens}
 import {AppMenu} from "app-menu.slint";
-import {Controls, Avatar, Lens} from "controls.slint";
+import {Controls, Avatar, Lens, Symbol} from "controls.slint";
 export struct Story {
     section:string,link:string,video:string,title: string, image: image, continuation: bool, detail: string,
     progress: float, left: color, right: color, poster: string, unavailable: bool,
@@ -214,6 +214,10 @@ export component Launcher inherits Window {
     changed focused-index => { if root.focused-index >= 0 { root.cursor-click(); } }
     changed setting-index => { if root.settings-title != "" { root.cursor-click(); } }
     changed quick-index => { if root.quick >= 0 { root.cursor-click(); } }
+    // Right-side control widget: -1 = grid focus, 0..6 = widget item.
+    property <int> widget-index: -1;
+    property <[int]> widget-items: [11, 3, 4, 5, 6, 7, 1];
+    changed widget-index => { if root.widget-index >= 0 { root.cursor-click(); } }
     in property <bool> custom-wall:false;
     in property <float> wall-dim;
     in property <bool> loading-wall;
@@ -695,6 +699,18 @@ export component Launcher inherits Window {
             if (key==Key.Back || key==Key.Escape) && root.moving {
                 root.edit(false);return true;
             }
+            if root.widget-index>=0 {
+                if key==Key.UpArrow { root.widget-index=max(0,root.widget-index - 1); return true; }
+                if key==Key.DownArrow { root.widget-index=min(root.widget-items.length - 1,root.widget-index + 1); return true; }
+                if key==Key.LeftArrow || key==Key.Back || key==Key.Escape { root.widget-index=-1; return true; }
+                if key==Key.RightArrow { return true; }
+                if key==Key.Return && !repeat {
+                    root.control(root.widget-items[root.widget-index]);
+                    root.widget-index=-1;
+                    return true;
+                }
+                return true;
+            }
             if root.card>=0 {
                 if key==Key.LeftArrow { root.card=max(0,root.card - 1); return true; }
                 if key==Key.RightArrow { root.card=min(root.stories.length - 1,root.card + 1); return true; }
@@ -706,7 +722,12 @@ export component Launcher inherits Window {
                 return true;
             }
             if (key == Key.LeftArrow) { root.move-focus(-1, 0); return true; }
-            if (key == Key.RightArrow) { root.move-focus(1, 0); return true; }
+            if (key == Key.RightArrow) {
+                if root.focused-index>=0 && mod(root.focused-index, root.columns)==root.columns - 1 && !root.moving {
+                    root.widget-index=0; return true;
+                }
+                root.move-focus(1, 0); return true;
+            }
             if (key == Key.UpArrow) { root.move-focus(0, -1); return true; }
             if (key == Key.DownArrow) { root.move-focus(0, 1); return true; }
             if (key == Key.Return) {
@@ -1387,6 +1408,38 @@ export component Launcher inherits Window {
                     clicked => { root.feature-action(btn.act); }
                 }
             }
+        }
+    }
+
+    // Right-side control widget: always on home, D-pad + touch operable.
+    if !root.saver-on && root.panel<0 && root.quick<0 && root.settings-title=="" && !root.muse-open && !root.mic-open && root.setup-page<0 && !root.modal: Rectangle {
+        x: root.width - root.unit*1.02; y: root.unit*1.55;
+        width: root.unit*0.74; height: root.unit*(0.24 + root.widget-items.length*0.72);
+        border-radius: root.unit*0.37;
+        background: root.lite-mode ? #101418b3 : #10141880;
+        border-width: 1px; border-color: #ffffff2e;
+        for item[i] in root.widget-items: Rectangle {
+            property <bool> current: root.widget-index==i;
+            x: root.unit*0.09; y: root.unit*(0.12 + i*0.72);
+            width: root.unit*0.56; height: self.width; border-radius: self.width/2;
+            background: current ? #fafaf8f5 : wtouch.pressed ? #ffffff33 : transparent;
+            animate background { duration: 140ms; }
+            Symbol {
+                action: item==11 ? 17 : item;
+                ink: current ? #171917 : #ffffffe6;
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                width: root.unit*0.32; height: self.width;
+                stroke-width: self.width*0.085; stroke-line-cap: round;
+                fill: item==5 ? self.ink : transparent;
+            }
+            if current: Text {
+                text: root.control-labels[item];
+                x: -root.unit*2.2; width: root.unit*2.0;
+                height: parent.height; vertical-alignment: center;
+                horizontal-alignment: right;
+                color: white; font-size: root.unit*0.21; font-weight: 600;
+            }
+            wtouch := TouchArea { clicked => { root.widget-index=i; root.control(item); root.widget-index=-1; } }
         }
     }
 
