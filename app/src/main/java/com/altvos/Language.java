@@ -488,6 +488,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "マッド");
         put(m, "icon.christmas", "クリスマス");
         put(m, "icon.muse", "Museスパーク");
+        put(m, "mic.permission", "マイクの許可が必要です");
+        put(m, "mic.denied", "マイクが許可されていません。設定から許可してください");
+        put(m, "mic.speak", "話しかけてください");
+        put(m, "mic.unavailable", "マイクを使えませんでした");
         return m;
     }
 
@@ -840,6 +844,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "マッド");
         put(m, "icon.christmas", "クリスマス");
         put(m, "icon.muse", "Museスパーク");
+        put(m, "mic.permission", "マイクの許可が必要です");
+        put(m, "mic.denied", "マイクが許可されていません。設定から許可してください");
+        put(m, "mic.speak", "話しかけてください");
+        put(m, "mic.unavailable", "マイクを使えませんでした");
         return m;
     }
 
@@ -1192,6 +1200,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "Mad");
         put(m, "icon.christmas", "Рождество");
         put(m, "icon.muse", "Muse Spark");
+        put(m, "mic.permission", "Microphone permission is required");
+        put(m, "mic.denied", "Microphone not allowed. Grant it in Settings");
+        put(m, "mic.speak", "Say something");
+        put(m, "mic.unavailable", "Microphone unavailable");
         return m;
     }
 
@@ -1544,6 +1556,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "Mad");
         put(m, "icon.christmas", "Christmas");
         put(m, "icon.muse", "Muse Spark");
+        put(m, "mic.permission", "Microphone permission is required");
+        put(m, "mic.denied", "Microphone not allowed. Grant it in Settings");
+        put(m, "mic.speak", "Say something");
+        put(m, "mic.unavailable", "Microphone unavailable");
         return m;
     }
 
@@ -1896,6 +1912,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "Mad");
         put(m, "icon.christmas", "圣诞");
         put(m, "icon.muse", "Muse Spark");
+        put(m, "mic.permission", "Microphone permission is required");
+        put(m, "mic.denied", "Microphone not allowed. Grant it in Settings");
+        put(m, "mic.speak", "Say something");
+        put(m, "mic.unavailable", "Microphone unavailable");
         return m;
     }
 
@@ -2248,6 +2268,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "Mad");
         put(m, "icon.christmas", "聖誕");
         put(m, "icon.muse", "Muse Spark");
+        put(m, "mic.permission", "Microphone permission is required");
+        put(m, "mic.denied", "Microphone not allowed. Grant it in Settings");
+        put(m, "mic.speak", "Say something");
+        put(m, "mic.unavailable", "Microphone unavailable");
         return m;
     }
 
@@ -2600,6 +2624,10 @@ private static HashMap<String, String> ja() {
         put(m, "icon.mad", "Mad");
         put(m, "icon.christmas", "عيد الميلاد");
         put(m, "icon.muse", "Muse Spark");
+        put(m, "mic.permission", "Microphone permission is required");
+        put(m, "mic.denied", "Microphone not allowed. Grant it in Settings");
+        put(m, "mic.speak", "Say something");
+        put(m, "mic.unavailable", "Microphone unavailable");
         return m;
     }
 }

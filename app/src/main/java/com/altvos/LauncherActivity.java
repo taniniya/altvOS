@@ -90,6 +90,9 @@ public final class LauncherActivity extends NativeActivity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == SetupAssistant.REQUEST) setup.result();
         if (request == QuickControls.WIFI_PERMISSION) quick.afterPermission();
+        if (request == MicTest.REQUEST_MIC && micTest != null)
+            micTest.onPermission(results.length > 0
+                    && results[0] == PackageManager.PERMISSION_GRANTED);
         if (request == Assistant.REQUEST_MIC && assistant != null && assistant.isOpen()
                 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
             assistant.startListening();
@@ -213,6 +216,7 @@ public final class LauncherActivity extends NativeActivity {
     private Assistant assistant;
     private MediaCard mediaCard;
     private Speaker speaker;
+    private MicTest micTest;
     private volatile boolean saverOn;
     private volatile long lastTouch = System.currentTimeMillis();
 
@@ -227,6 +231,10 @@ public final class LauncherActivity extends NativeActivity {
     synchronized Speaker speaker() {
         if (speaker == null) speaker = new Speaker(this);
         return speaker;
+    }
+    synchronized MicTest micTest() {
+        if (micTest == null) micTest = new MicTest(this);
+        return micTest;
     }
     public void startScreensaver() { saverOn = true; }
     public String toggleSpeaker() { return speaker().toggle(); }
@@ -269,7 +277,11 @@ public final class LauncherActivity extends NativeActivity {
          .append(clean(m.artist())).append('\t')
          .append(m.playing() ? 1 : 0).append('\t')
          .append(saverOn ? 1 : 0).append('\t')
-         .append(clean(speaker == null ? "" : speaker.status()));
+         .append(clean(speaker == null ? "" : speaker.status())).append('\t')
+         .append(micTest != null && micTest.isOpen() ? 1 : 0).append('\t')
+         .append(micTest == null ? 0 : Math.round(micTest.level() * 1000)).append('\t')
+         .append(micTest == null ? 0 : Math.round(micTest.peak() * 1000)).append('\t')
+         .append(clean(micTest == null ? "" : micTest.status()));
         return b.toString();
     }
     public int[] mediaArt() { return mediaCard().artPixels(); }
@@ -285,6 +297,13 @@ public final class LauncherActivity extends NativeActivity {
             case "media-prev": mediaCard().prev(); break;
             case "saver-off": saverOn = false; break;
             case "speaker-toggle": speaker().toggle(); break;
+            case "mic-test": micTest().open(); break;
+            case "mic-close": if (micTest != null) micTest.close(); break;
+            case "mic-muse":
+                if (micTest != null) micTest.close();
+                assistant().open();
+                assistant().startListening();
+                break;
             default: break;
         }
     }
@@ -503,7 +522,7 @@ public final class LauncherActivity extends NativeActivity {
         return preview.frame(id,path,sound,hold,transform);
     }
     public void stopPreview() { preview.stop(); }
-    @Override protected void onPause() { walls.pause(true); updates.pause(); preview.pause(true); super.onPause(); }
+    @Override protected void onPause() { if (micTest != null) micTest.close(); walls.pause(true); updates.pause(); preview.pause(true); super.onPause(); }
     @Override protected void onResume() {
         walls.pause(false);
         Language.refresh(java.util.Locale.getDefault());

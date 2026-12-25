@@ -554,9 +554,13 @@ export component Launcher inherits Window {
     in property <image> media-art;
     in property <bool> saver-on;
     in property <string> speaker-status;
+    in property <bool> mic-open;
+    in property <float> mic-level;
+    in property <float> mic-peak;
+    in property <string> mic-status;
     callback feature-action(string);
     callback feature-tick();
-    Timer { running: root.active; interval: 700ms; triggered => { root.feature-tick(); } }
+    Timer { running: root.active; interval: root.mic-open ? 100ms : 700ms; triggered => { root.feature-tick(); } }
     in property <[string]> control-labels;
     in property <[string]> quick-titles;
     Timer {
@@ -593,6 +597,10 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.saver-on { root.feature-action("saver-off"); return true; }
+            if root.mic-open {
+                if key==Key.Back || key==Key.Escape { root.feature-action("mic-close"); }
+                return true;
+            }
             if root.muse-open {
                 if key==Key.Back || key==Key.Escape { root.feature-action("muse-close"); }
                 else if key==Key.Return && !repeat { root.feature-action("muse-listen"); }
@@ -1261,6 +1269,98 @@ export component Launcher inherits Window {
                 running: touch.pressed && btn.label != "OK" && btn.label != "戻";
                 interval: 240ms;
                 triggered => { root.handle-key(btn.key, true); }
+            }
+        }
+        // Mic test button: tap opens level meter, long-press Muse voice.
+        Rectangle {
+            x: root.unit*(0.18 + 2*1.36); y: root.unit*(0.72 + 2*1.28);
+            width: root.unit*1.24; height: root.unit*1.16;
+            border-radius: root.unit*0.24;
+            background: mtouch.pressed ? #5b7c99b3 : #3a4a5580;
+            // Drawn mic: capsule + arc + stem (no emoji glyph).
+            Rectangle {
+                x: (parent.width - root.unit*0.2)/2; y: root.unit*0.2;
+                width: root.unit*0.2; height: root.unit*0.38;
+                border-radius: self.width/2; background: white;
+            }
+            Rectangle {
+                x: (parent.width - root.unit*0.44)/2; y: root.unit*0.42;
+                width: root.unit*0.44; height: root.unit*0.3;
+                border-radius: self.width/2; border-width: root.unit*0.045;
+                border-color: white; background: transparent;
+            }
+            Rectangle {
+                x: (parent.width - root.unit*0.045)/2; y: root.unit*0.72;
+                width: root.unit*0.045; height: root.unit*0.14; background: white;
+            }
+            Text { text: "マイク"; color: white; font-size: root.unit*0.2;
+                y: parent.height - root.unit*0.32; width: parent.width;
+                horizontal-alignment: center; }
+            mtouch := TouchArea {
+                property <bool> long-fired;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down { self.long-fired = false; }
+                    if event.kind == PointerEventKind.up && !self.long-fired {
+                        root.feature-action("mic-test");
+                    }
+                }
+            }
+            Timer {
+                running: mtouch.pressed;
+                interval: 600ms;
+                triggered => {
+                    mtouch.long-fired = true;
+                    root.feature-action("mic-muse");
+                }
+            }
+        }
+    }
+
+    // Mic test panel: live level meter + peak.
+    if root.mic-open: Rectangle {
+        width: root.width; height: root.height; background: #00000066;
+        TouchArea { clicked => { root.feature-action("mic-close"); } }
+        Rectangle {
+            x: (root.width - self.width)/2; y: root.height*0.3;
+            width: root.unit*8.6; height: root.unit*3.4;
+            border-radius: root.unit*0.4; background: #141c22f2;
+            Text { text: "マイクテスト"; color: white; font-size: root.unit*0.42;
+                font-weight: 700; x: root.unit*0.5; y: root.unit*0.35; }
+            Text { text: root.mic-status; color: #ffffffa6;
+                font-size: root.unit*0.26; x: root.unit*0.5; y: root.unit*1.0; }
+            // Level bar with peak marker.
+            Rectangle {
+                x: root.unit*0.5; y: root.unit*1.55;
+                width: root.unit*7.6; height: root.unit*0.42;
+                border-radius: self.height/2; background: #3a4a5580;
+                Rectangle {
+                    x: 0; y: 0; height: parent.height;
+                    width: parent.width * clamp(root.mic-level, 0, 1);
+                    border-radius: self.height/2;
+                    background: root.mic-level > 0.85 ? #ff453a
+                        : root.mic-level > 0.6 ? #ffd60a : #30d158;
+                    animate width { duration: 90ms; }
+                }
+                Rectangle {
+                    x: parent.width * clamp(root.mic-peak, 0, 1) - root.unit*0.03;
+                    y: -root.unit*0.08; width: root.unit*0.06;
+                    height: parent.height + root.unit*0.16;
+                    border-radius: self.width/2; background: white;
+                }
+            }
+            for btn[i] in [
+                {label: "Museで話す（長押しでも可）", act: "mic-muse"},
+                {label: "閉じる", act: "mic-close"},
+            ]: Rectangle {
+                x: root.unit*(0.5 + i*3.9); y: root.unit*2.45;
+                width: root.unit*3.7; height: root.unit*0.66;
+                border-radius: self.height/2;
+                background: btouch.pressed ? #5b7c99b3 : #3a4a5580;
+                Text { text: btn.label; color: white; font-size: root.unit*0.26;
+                    horizontal-alignment: center; vertical-alignment: center; }
+                btouch := TouchArea {
+                    clicked => { root.feature-action(btn.act); }
+                }
             }
         }
     }

@@ -1818,6 +1818,12 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_media_playing(f[7] == "1");
                 ui.set_saver_on(f[8] == "1");
                 ui.set_speaker_status(f[9].into());
+                if f.len() >= 14 {
+                    ui.set_mic_open(f[10] == "1");
+                    ui.set_mic_level(f[11].parse::<f32>().unwrap_or(0.0) / 1000.0);
+                    ui.set_mic_peak(f[12].parse::<f32>().unwrap_or(0.0) / 1000.0);
+                    ui.set_mic_status(f[13].into());
+                }
             }
             // Recent row size for the section label.
             let recent = s
