@@ -1291,7 +1291,7 @@ export component Launcher inherits Window {
             background: touch.pressed ? #5b7c99b3 : transparent;
             Text { text: btn.label; color: white; font-size: root.unit*0.2;
                 horizontal-alignment: center; vertical-alignment: center; }
-            touch := TouchArea { clicked => { root.feature-action(btn.act); } }
+            ftouch := TouchArea { clicked => { root.feature-action(btn.act); } }
         }
     }
     // Muse assistant overlay.
