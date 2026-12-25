@@ -1237,7 +1237,7 @@ export component Launcher inherits Window {
             {label: "←", key: Key.LeftArrow, col: 0, row: 1},
             {label: "OK", key: Key.Return, col: 1, row: 1},
             {label: "→", key: Key.RightArrow, col: 2, row: 1},
-            {label: "↩", key: Key.Back, col: 0, row: 2},
+            {label: "戻", key: Key.Back, col: 0, row: 2},
             {label: "↓", key: Key.DownArrow, col: 1, row: 2},
         ]: Rectangle {
             x: root.unit*(0.18 + btn.col*1.36);
@@ -1258,14 +1258,11 @@ export component Launcher inherits Window {
                 }
             }
             Timer {
-                running: touch.pressed && btn.label != "OK" && btn.label != "↩";
+                running: touch.pressed && btn.label != "OK" && btn.label != "戻";
                 interval: 240ms;
                 triggered => { root.handle-key(btn.key, true); }
             }
         }
-        Text { text: "OK長押しでメニュー"; color: #ffffff99; font-size: root.unit*0.22;
-            x: 0; width: parent.width; y: root.unit*5.62;
-            horizontal-alignment: center; }
     }
 
     // Music card: minimal, bottom-left, only with an active media session.

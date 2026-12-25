@@ -481,6 +481,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使ったアプリ");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
+        put(m, "settings.app_icon", "アプリアイコン");
+        put(m, "icon.default", "デフォルト");
+        put(m, "icon.mono", "モノクロ");
+        put(m, "icon.gradient", "グラデーション");
+        put(m, "icon.mad", "マッド");
+        put(m, "icon.christmas", "クリスマス");
+        put(m, "icon.muse", "Museスパーク");
         return m;
     }
 
@@ -826,6 +833,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Recent");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
+        put(m, "settings.app_icon", "アプリアイコン");
+        put(m, "icon.default", "デフォルト");
+        put(m, "icon.mono", "モノクロ");
+        put(m, "icon.gradient", "グラデーション");
+        put(m, "icon.mad", "マッド");
+        put(m, "icon.christmas", "クリスマス");
+        put(m, "icon.muse", "Museスパーク");
         return m;
     }
 
@@ -1171,6 +1185,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Недавние");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Лёгкий режим");
+        put(m, "settings.app_icon", "Значок приложения");
+        put(m, "icon.default", "По умолчанию");
+        put(m, "icon.mono", "Монохром");
+        put(m, "icon.gradient", "Градиент");
+        put(m, "icon.mad", "Mad");
+        put(m, "icon.christmas", "Рождество");
+        put(m, "icon.muse", "Muse Spark");
         return m;
     }
 
@@ -1516,6 +1537,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Recent");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Lite mode");
+        put(m, "settings.app_icon", "App icon");
+        put(m, "icon.default", "Default");
+        put(m, "icon.mono", "Monochrome");
+        put(m, "icon.gradient", "Gradient");
+        put(m, "icon.mad", "Mad");
+        put(m, "icon.christmas", "Christmas");
+        put(m, "icon.muse", "Muse Spark");
         return m;
     }
 
@@ -1861,6 +1889,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使用");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "轻量模式");
+        put(m, "settings.app_icon", "应用图标");
+        put(m, "icon.default", "默认");
+        put(m, "icon.mono", "单色");
+        put(m, "icon.gradient", "渐变");
+        put(m, "icon.mad", "Mad");
+        put(m, "icon.christmas", "圣诞");
+        put(m, "icon.muse", "Muse Spark");
         return m;
     }
 
@@ -2206,6 +2241,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使用");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "輕量模式");
+        put(m, "settings.app_icon", "應用程式圖示");
+        put(m, "icon.default", "預設");
+        put(m, "icon.mono", "單色");
+        put(m, "icon.gradient", "漸層");
+        put(m, "icon.mad", "Mad");
+        put(m, "icon.christmas", "聖誕");
+        put(m, "icon.muse", "Muse Spark");
         return m;
     }
 
@@ -2551,6 +2593,13 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "الأخيرة");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "الوضع الخفيف");
+        put(m, "settings.app_icon", "أيقونة التطبيق");
+        put(m, "icon.default", "افتراضي");
+        put(m, "icon.mono", "أحادي اللون");
+        put(m, "icon.gradient", "تدرج");
+        put(m, "icon.mad", "Mad");
+        put(m, "icon.christmas", "عيد الميلاد");
+        put(m, "icon.muse", "Muse Spark");
         return m;
     }
 }

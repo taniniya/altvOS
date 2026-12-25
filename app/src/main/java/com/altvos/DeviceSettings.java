@@ -3,6 +3,7 @@ package com.altvos;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.NotificationManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -47,6 +48,31 @@ final class DeviceSettings {
     private final ArrayList<Row> rows = new ArrayList<>();
     private static final String VENDOR = "com.slimbox.tv.settings";
     private static final String[] FLAGS = {"shelf", "glass", "zoom", "clock", "youtube"};
+    // {id, alias class suffix, label key}
+    private static final String[][] ICONS = {
+        {"default", "IconDefault", "icon.default"},
+        {"mono", "IconMono", "icon.mono"},
+        {"gradient", "IconGradient", "icon.gradient"},
+        {"mad", "IconMad", "icon.mad"},
+        {"christmas", "IconChristmas", "icon.christmas"},
+        {"muse", "IconMuse", "icon.muse"},
+    };
+
+    private String currentIcon() { return prefs.getString("appIcon", "default"); }
+
+    private void applyIcon(String id) {
+        PackageManager pm = host.getPackageManager();
+        // Enable the new alias first so a HOME/LAUNCHER entry always exists.
+        for (String[] icon : ICONS) if (icon[0].equals(id))
+            pm.setComponentEnabledSetting(new ComponentName(host, "com.altvos." + icon[1]),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
+        for (String[] icon : ICONS) if (!icon[0].equals(id))
+            pm.setComponentEnabledSetting(new ComponentName(host, "com.altvos." + icon[1]),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+        prefs.edit().putString("appIcon", id).apply();
+    }
 
     DeviceSettings(LauncherActivity host) {
         this.host = host;
@@ -324,6 +350,9 @@ final class DeviceSettings {
                 break;
             case "look":
                 toggleLite();
+                String curIcon = "icon.default";
+                for (String[] icon : ICONS) if (icon[0].equals(currentIcon())) curIcon = icon[2];
+                add(t("settings.app_icon"), t(curIcon), "page:icon");
                 toggle(t("settings.shelf_recs"), "shelf");
                 toggle(t("settings.youtube"), "youtube");
                 toggle(t("settings.glass"), "glass");
@@ -335,6 +364,10 @@ final class DeviceSettings {
                 add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
                         on(host.profile.enabled() || host.profile.local()), "toggle:photo");
                 system(t("settings.permissions"), "app:" + host.getPackageName());
+                break;
+            case "icon":
+                for (String[] icon : ICONS)
+                    add(t(icon[2]), icon[0].equals(currentIcon()) ? "\u25cf" : "", "icon:" + icon[0]);
                 break;
             case "media":
                 Display.Mode mode = host.getWindowManager().getDefaultDisplay().getMode();
@@ -403,7 +436,7 @@ final class DeviceSettings {
                 info(t("settings.reset"), t("settings.reset_value"));
                 break;
         }
-        if (!page.equals("root") && !page.equals("interval") && !page.equals("language"))
+        if (!page.equals("root") && !page.equals("interval") && !page.equals("language") && !page.equals("icon"))
             system(t("settings.all_android"), Settings.ACTION_SETTINGS);
     }
 
@@ -418,6 +451,7 @@ final class DeviceSettings {
 
     boolean apply(String action, int direction) {
         try {
+            if (action.startsWith("icon:")) { applyIcon(action.substring(5)); return true; }
             if (action.startsWith("wall:")) return host.walls.apply(action.substring(5), direction);
             if (action.equals("saver:minutes")) {
                 int[] choices = {1, 3, 5, 10, 15, 30};
