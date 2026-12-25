@@ -547,6 +547,8 @@ export component Launcher inherits Window {
     in property <string> muse-user;
     in property <string> muse-reply;
     in property <bool> muse-listening;
+    in property <string> muse-phase;
+    in property <float> muse-level;
     in property <bool> media-has;
     in property <string> media-title;
     in property <string> media-artist;
@@ -560,7 +562,7 @@ export component Launcher inherits Window {
     in property <string> mic-status;
     callback feature-action(string);
     callback feature-tick();
-    Timer { running: root.active; interval: root.mic-open ? 100ms : 700ms; triggered => { root.feature-tick(); } }
+    Timer { running: root.active; interval: (root.mic-open || root.muse-open) ? 100ms : 700ms; triggered => { root.feature-tick(); } }
     in property <[string]> control-labels;
     in property <[string]> quick-titles;
     Timer {
@@ -1271,7 +1273,7 @@ export component Launcher inherits Window {
                 triggered => { root.handle-key(btn.key, true); }
             }
         }
-        // Mic test button: tap opens level meter, long-press Muse voice.
+        // Mic button: tap talks to Muse, long-press opens the mic test.
         Rectangle {
             x: root.unit*(0.18 + 2*1.36); y: root.unit*(0.72 + 2*1.28);
             width: root.unit*1.24; height: root.unit*1.16;
@@ -1301,7 +1303,7 @@ export component Launcher inherits Window {
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down { self.long-fired = false; }
                     if event.kind == PointerEventKind.up && !self.long-fired {
-                        root.feature-action("mic-test");
+                        root.feature-action("mic-muse");
                     }
                 }
             }
@@ -1310,7 +1312,7 @@ export component Launcher inherits Window {
                 interval: 600ms;
                 triggered => {
                     mtouch.long-fired = true;
-                    root.feature-action("mic-muse");
+                    root.feature-action("mic-test");
                 }
             }
         }
@@ -1349,7 +1351,7 @@ export component Launcher inherits Window {
                 }
             }
             for btn[i] in [
-                {label: "Museで話す（長押しでも可）", act: "mic-muse"},
+                {label: "Museで話す", act: "mic-muse"},
                 {label: "閉じる", act: "mic-close"},
             ]: Rectangle {
                 x: root.unit*(0.5 + i*3.9); y: root.unit*2.45;
@@ -1430,6 +1432,51 @@ export component Launcher inherits Window {
             if root.speaker-status!="": Text { text: root.speaker-status;
                 color: #ffffffa6; font-size: root.unit*0.19;
                 x: 0; width: parent.width; y: root.unit*4.62; horizontal-alignment: center; }
+        }
+        // Muse avatar, bottom-right, breathing while talking.
+        Rectangle {
+            property <float> pulse: (root.muse-phase=="listening" || root.muse-phase=="speaking") ? 1 : 0;
+            animate pulse { duration: 700ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
+            x: root.width - root.unit*1.85; y: root.height - root.unit*2.25;
+            width: root.unit*1.25; height: root.unit*1.55;
+            Rectangle {
+                x: (parent.width - self.width)/2; y: 0;
+                width: root.unit*(1.08 + 0.1*parent.pulse + 0.12*clamp(root.muse-level,0,1));
+                height: self.width; border-radius: self.width/2;
+                background: #00a8ff33;
+                opacity: 0.35 + 0.65*parent.pulse;
+            }
+            Rectangle {
+                x: (parent.width - self.width)/2; y: root.unit*0.08;
+                width: root.unit*1.0; height: self.width;
+                border-radius: self.width/2; clip: true;
+                border-width: root.unit*0.035; border-color: #7dd7ff;
+                background: #100e12;
+                Image { source: @image-url("muse-avatar.png");
+                    width: parent.width; height: parent.height; image-fit: cover; }
+            }
+            Text { text: "Muse"; color: white; font-size: root.unit*0.24; font-weight: 600;
+                x: 0; width: parent.width; y: root.unit*1.18; horizontal-alignment: center; }
+        }
+        // Fire TV / Alexa style blue line along the bottom edge: glows and
+        // swells with the voice phase (and mic level when available).
+        Rectangle {
+            property <float> pulse: (root.muse-phase=="listening" || root.muse-phase=="speaking") ? 1 : 0;
+            animate pulse { duration: 650ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
+            property <float> energy: root.muse-phase=="idle" ? 0.25
+                : root.muse-phase=="connecting" || root.muse-phase=="thinking" ? 0.55
+                : 0.75 + 0.25*self.pulse + 0.35*clamp(root.muse-level,0,1);
+            x: 0; width: root.width;
+            height: root.unit*(0.1 + 0.34*self.energy);
+            y: root.height - self.height;
+            opacity: 0.35 + 0.65*min(1, self.energy);
+            background: @linear-gradient(90deg, transparent 0%, #0066ff 18%, #00c8ff 50%, #0066ff 82%, transparent 100%);
+            animate height { duration: 120ms; easing: ease-out; }
+        }
+        Rectangle {
+            x: 0; width: root.width; height: root.unit*0.055;
+            y: root.height - self.height;
+            background: @linear-gradient(90deg, transparent 0%, #7dd7ff 50%, transparent 100%);
         }
     }
     // Screensaver: big clock over the wallpaper, any key/touch exits.

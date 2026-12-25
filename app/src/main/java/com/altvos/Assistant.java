@@ -20,33 +20,26 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.Toast;
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
 import java.util.function.Consumer;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 // Logic only: the overlay itself is Slint, polled through LauncherActivity
-// delegates. Replies are short Japanese; the API key is never logged.
+// delegates. Conversation is the real Muse gadget call; unpaired devices
+// get local voice/text commands plus pairing guidance. No chat API keys.
 final class Assistant {
     static final int REQUEST_MIC = 91;
-    private static final String KEY_PREF = "openrouter_key";
     private static final String EXAMPLES =
             "例：「YouTube開いて」「音量上げて」「次の曲」「今何時？」";
 
     private final LauncherActivity host;
     private volatile boolean shown;
     private volatile boolean hearing;
+    // idle / connecting / listening / thinking / speaking (blue-line UI)
+    private volatile String phase = "idle";
+    private volatile float level;
     private volatile String user = "";
     private volatile String reply = "";
     // Bumped on close/new command so a late AI answer cannot overwrite state.
@@ -56,18 +49,62 @@ final class Assistant {
     private volatile int session;
     private SpeechRecognizer recognizer; // UI thread only
 
-    Assistant(LauncherActivity host) { this.host = host; }
+    Assistant(LauncherActivity host) {
+        this.host = host;
+        // Drop any legacy chat-API key stored by older builds.
+        host.getPreferences(Activity.MODE_PRIVATE).edit().remove("openrouter_key").apply();
+        // Real Muse (paired gadget) voice call feeds the same overlay:
+        // transcript becomes the reply subtitle, phases drive the mic state.
+        host.museGadget().setListener(new MuseGadget.Listener() {
+            @Override public void onTranscript(String text, boolean done) {
+                if (shown && text != null && !text.isEmpty()) reply = text;
+            }
+            @Override public void onCallPhase(String callPhase) {
+                phase = callPhase == null ? "idle" : callPhase;
+                if (!shown) return;
+                hearing = "listening".equals(callPhase);
+                if ("connecting".equals(phase)) reply = "Museに接続中…";
+                else if ("listening".equals(phase)
+                        && (reply.isEmpty() || reply.startsWith("Museに接続中")
+                        || reply.startsWith("Muse VMを起こして")))
+                    reply = "聞いています…";
+            }
+            @Override public void onCallEnded(String reason) {
+                hearing = false;
+                phase = "idle";
+                level = 0;
+                if (shown && (reply.isEmpty() || reply.startsWith("聞いています")
+                        || reply.startsWith("Museに接続中")
+                        || reply.startsWith("あと")))
+                    reply = "通話を終了しました。マイクボタンでもう一度話せます。"
+                            + "文字入力のローカルコマンドも使えます。" + EXAMPLES;
+            }
+            @Override public void onStatus(String status) {
+                if (shown && host.museGadget().isInCall() && status != null
+                        && (status.startsWith("あと") || status.startsWith("Muse VMを起こして")))
+                    reply = status;
+            }
+        });
+    }
 
     public void open() {
         if (shown) return;
         shown = true;
         user = "";
-        if (granted()) {
+        if (host.museGadget().isPaired()) {
+            // Paired: opening the overlay starts the real Muse voice call.
+            phase = "connecting";
+            reply = "Museに接続中…";
+            startListening();
+        } else if (granted()) {
+            phase = "listening";
             reply = "聞いています…";
             startListening();
         } else {
             hearing = false;
-            reply = "マイクの許可が必要です。許可するか、文字入力でコマンドを送ってください。" + EXAMPLES;
+            phase = "idle";
+            reply = "Museと話すには、設定→システム→「本物のMuseとペアリング」から接続してね。"
+                    + "マイクを許可すればローカルコマンドも使えます。" + EXAMPLES;
             host.runOnUiThread(() -> {
                 if (!host.isFinishing() && !host.isDestroyed())
                     host.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
@@ -78,6 +115,9 @@ final class Assistant {
     public void close() {
         shown = false;
         hearing = false;
+        phase = "idle";
+        level = 0;
+        host.museGadget().stopVoiceCall();
         generation++;
         session++;
         host.runOnUiThread(this::destroyRecognizer);
@@ -87,6 +127,8 @@ final class Assistant {
     public String userText() { return user; }
     public String replyText() { return reply; }
     public boolean listening() { return hearing; }
+    public String phase() { return phase; }
+    public float level() { return level; }
 
     private boolean granted() {
         return host.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -95,6 +137,23 @@ final class Assistant {
 
     public void startListening() {
         shown = true;
+        if (host.museGadget().isPaired()) {
+            // Mic button / voice-assist key: realtime Muse voice call.
+            // Local commands stay available through the text input path.
+            if (host.museGadget().isInCall()) return;
+            session++;
+            host.runOnUiThread(this::destroyRecognizer);
+            user = "";
+            hearing = false;
+            phase = "connecting";
+            reply = "Museに接続中…";
+            if (!host.museGadget().startVoiceCall()) {
+                phase = "idle";
+                reply = "Muse通話を開始できませんでした。文字入力でコマンドを送ってください。"
+                        + EXAMPLES;
+            }
+            return;
+        }
         if (!granted()) {
             hearing = false;
             reply = "マイクの許可が必要です。許可するか、文字入力でコマンドを送ってください。" + EXAMPLES;
@@ -111,7 +170,9 @@ final class Assistant {
         }
         final int mine = ++session;
         hearing = true;
-        reply = "聞いています…";
+        phase = "listening";
+        reply = "聞いています…（本物のMuseとは未ペアリングです。"
+                + "設定→システム→「本物のMuseとペアリング」から接続できます）";
         host.runOnUiThread(() -> {
             if (mine != session || !shown) return;
             destroyRecognizer();
@@ -154,14 +215,18 @@ final class Assistant {
             @Override public void onBeginningOfSpeech() {
                 if (current()) hearing = true;
             }
-            @Override public void onRmsChanged(float rmsdB) { }
+            @Override public void onRmsChanged(float rmsdB) {
+                if (current()) level = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 10f));
+            }
             @Override public void onBufferReceived(byte[] buffer) { }
             @Override public void onEndOfSpeech() {
-                if (current()) hearing = false;
+                if (current()) { hearing = false; phase = "thinking"; level = 0; }
             }
             @Override public void onError(int error) {
                 if (!current()) return;
                 hearing = false;
+                phase = "idle";
+                level = 0;
                 destroyRecognizer();
                 switch (error) {
                     case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
@@ -187,6 +252,8 @@ final class Assistant {
             @Override public void onResults(Bundle results) {
                 if (!current()) return;
                 hearing = false;
+                phase = "idle";
+                level = 0;
                 destroyRecognizer();
                 ArrayList<String> heard = results == null ? null
                         : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
@@ -218,6 +285,7 @@ final class Assistant {
 
     public void submitText(String text) {
         if (text == null || text.trim().isEmpty()) return;
+        host.museGadget().stopVoiceCall();
         shown = true;
         hearing = false;
         session++;
@@ -227,39 +295,12 @@ final class Assistant {
     }
 
     public void promptText() {
+        host.museGadget().stopVoiceCall();
         session++;
         hearing = false;
         host.runOnUiThread(this::destroyRecognizer);
         showEditor(host, "コマンドを入力", null, "例：音量を上げて", "", false,
                 "実行", null, null, this::submitText);
-    }
-
-    public static String apiKey(LauncherActivity host) {
-        if (host == null) return "";
-        String key = host.getPreferences(Activity.MODE_PRIVATE).getString(KEY_PREF, "");
-        return key == null ? "" : key.trim();
-    }
-
-    public static void promptApiKey(LauncherActivity host) {
-        showEditor(host, "OpenRouter APIキー",
-                "質問への回答に使います。キーはこの端末内にのみ保存されます。"
-                        + "空欄で保存するか「削除」を押すと消えます。",
-                "sk-or-...", apiKey(host), true, "保存", "削除",
-                () -> {
-                    host.getPreferences(Activity.MODE_PRIVATE).edit().remove(KEY_PREF).apply();
-                    Toast.makeText(host, "APIキーを削除しました", Toast.LENGTH_SHORT).show();
-                },
-                value -> {
-                    String key = value.trim();
-                    if (key.isEmpty()) {
-                        host.getPreferences(Activity.MODE_PRIVATE).edit().remove(KEY_PREF).apply();
-                        Toast.makeText(host, "APIキーを削除しました", Toast.LENGTH_SHORT).show();
-                    } else {
-                        host.getPreferences(Activity.MODE_PRIVATE).edit()
-                                .putString(KEY_PREF, key).apply();
-                        Toast.makeText(host, "APIキーを保存しました", Toast.LENGTH_SHORT).show();
-                    }
-                });
     }
 
     // Same dialog shape as QuickControls.editor: the launcher window itself
@@ -406,7 +447,10 @@ final class Assistant {
 
         if (launchApp(c)) return;
 
-        askAi(text);
+        reply = host.museGadget().isPaired()
+                ? "その質問はマイクでMuseに話しかけてね。" + EXAMPLES
+                : "Museとお話しするには、設定→システム→「本物のMuseとペアリング」から接続してね。"
+                        + "ローカルコマンドはそのまま使えます。" + EXAMPLES;
     }
 
     private String youtubeQuery(String text) {
@@ -604,7 +648,7 @@ final class Assistant {
             return true;
         }
         // A bare app name launches; merely mentioning one in a question
-        // (no launch verb, no exact title) falls through to the AI.
+        // (no launch verb, no exact title) falls through to guidance.
         if (!asked && bestScore < 100) return false;
         if (host.openApp(best.packageName, best.activityName, best.category)) {
             reply = best.title + "を開きます。";
@@ -624,110 +668,4 @@ final class Assistant {
         return out.toString();
     }
 
-    // ---- OpenRouter fallback ---------------------------------------------------
-
-    private void askAi(String text) {
-        String key = apiKey(host);
-        if (key.isEmpty()) {
-            reply = "その質問にはAPIキーが必要です。OpenRouterのキーを登録すると答えられます。"
-                    + EXAMPLES;
-            return;
-        }
-        final int mine = generation;
-        hearing = false;
-        reply = "考え中…";
-        new Thread(() -> {
-            String answer;
-            try {
-                answer = chat(key, text);
-            } catch (Exception failed) {
-                answer = failed instanceof AiException
-                        ? failed.getMessage()
-                        : "うまく答えられませんでした。通信状態を確認してください。";
-            }
-            if (mine == generation && shown) reply = answer;
-        }, "altvos-assistant").start();
-    }
-
-    private static final class AiException extends Exception {
-        AiException(String message) { super(message); }
-    }
-
-    private String chat(String key, String text) throws Exception {
-        String now = new SimpleDateFormat("yyyy年M月d日 E曜日 a h時m分", Locale.JAPANESE)
-                .format(new Date());
-        JSONObject body = new JSONObject()
-                .put("model", "nvidia/nemotron-3-ultra-550b-a55b:free")
-                .put("max_tokens", 800)
-                .put("temperature", 0.7)
-                .put("messages", new JSONArray()
-                        .put(new JSONObject().put("role", "system").put("content",
-                                "あなたはテレビ用ランチャーaltvOSのアシスタントです。"
-                                        + "日本語で簡潔に、2〜3文以内で答えてください。"
-                                        + "天気やニュースなどリアルタイム情報は取得できないので、"
-                                        + "分からない場合はその旨を正直に伝えてください。"
-                                        + "現在は" + now + "です。"))
-                        .put(new JSONObject().put("role", "user").put("content", text)));
-        HttpURLConnection connection = (HttpURLConnection)
-                new URL("https://openrouter.ai/api/v1/chat/completions").openConnection();
-        connection.setConnectTimeout(20000);
-        connection.setReadTimeout(20000);
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setUseCaches(false);
-        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        connection.setRequestProperty("Authorization", "Bearer " + key);
-        connection.setRequestProperty("X-Title", "altvOS");
-        try {
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int code = connection.getResponseCode();
-            if (code == 401 || code == 403)
-                throw new AiException("APIキーが正しくないようです。登録し直してください。");
-            if (code == 429)
-                throw new AiException("混み合っています。少し待ってからもう一度聞いてください。");
-            InputStream stream = code == 200
-                    ? connection.getInputStream() : connection.getErrorStream();
-            if (stream == null) throw new AiException(
-                    "うまく答えられませんでした。通信状態を確認してください。");
-            StringBuilder json = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                char[] buffer = new char[4096];
-                for (int n; (n = reader.read(buffer)) != -1;) {
-                    json.append(buffer, 0, n);
-                    if (json.length() > 256 * 1024) break;
-                }
-            }
-            if (code != 200) throw new AiException(
-                    "うまく答えられませんでした。通信状態を確認してください。");
-            JSONArray choices = new JSONObject(json.toString()).optJSONArray("choices");
-            if (choices == null || choices.length() == 0) throw new AiException(
-                    "うまく答えられませんでした。もう一度聞いてください。");
-            JSONObject message = choices.optJSONObject(0) == null ? null
-                    : choices.optJSONObject(0).optJSONObject("message");
-            String answer = message == null ? "" : contentText(message.opt("content"));
-            answer = answer.trim();
-            if (answer.isEmpty()) throw new AiException(
-                    "うまく答えられませんでした。もう一度聞いてください。");
-            return answer.length() > 800 ? answer.substring(0, 800) + "…" : answer;
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private static String contentText(Object content) {
-        if (content instanceof String) return (String) content;
-        if (content instanceof JSONArray) {
-            StringBuilder out = new StringBuilder();
-            JSONArray parts = (JSONArray) content;
-            for (int i = 0; i < parts.length(); i++) {
-                JSONObject part = parts.optJSONObject(i);
-                if (part != null) out.append(part.optString("text"));
-            }
-            return out.toString();
-        }
-        return "";
-    }
 }

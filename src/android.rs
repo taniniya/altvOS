@@ -1824,6 +1824,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_mic_peak(f[12].parse::<f32>().unwrap_or(0.0) / 1000.0);
                     ui.set_mic_status(f[13].into());
                 }
+                if f.len() >= 16 {
+                    ui.set_muse_phase(f[14].into());
+                    ui.set_muse_level(f[15].parse::<f32>().unwrap_or(0.0) / 1000.0);
+                }
             }
             // Recent row size for the section label.
             let recent = s
