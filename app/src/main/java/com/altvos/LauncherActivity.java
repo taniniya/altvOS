@@ -290,8 +290,8 @@ public final class LauncherActivity extends NativeActivity {
          .append(micTest != null && micTest.isOpen() ? 1 : 0).append('\t')
          .append(micTest == null ? 0 : Math.round(micTest.level() * 1000)).append('\t')
          .append(micTest == null ? 0 : Math.round(micTest.peak() * 1000)).append('\t')
-         .append(clean(micTest == null ? "" : micTest.status())).append(	)
-         .append(clean(a == null ? "idle" : a.phase())).append(	)
+         .append(clean(micTest == null ? "" : micTest.status())).append('\t')
+         .append(clean(a == null ? "idle" : a.phase())).append('\t')
          .append(a == null ? 0 : Math.round(a.level() * 1000));
         return b.toString();
     }
