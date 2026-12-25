@@ -358,6 +358,7 @@ final class DeviceSettings {
                 toggle(t("settings.glass"), "glass");
                 toggle(t("settings.zoom"), "zoom");
                 toggle(t("settings.clock"), "clock");
+                toggle(t("settings.cursor_sound"), "cursorSound");
                 add(t("settings.saver"), on(prefs.getBoolean("saver", true)), "toggle:saver");
                 add(t("settings.saver_minutes"), prefs.getInt("saverMinutes", 5) + " " + t("settings.minutes"), "saver:minutes");
                 add(t("settings.saver_now"), "", "saver:now");

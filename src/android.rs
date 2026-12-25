@@ -1435,6 +1435,16 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    ui.on_cursor_click({
+        let state = state.clone();
+        move || {
+            let android = state.borrow().android.clone();
+            let _ = android.call(|env, a| {
+                env.call_method(a, "playCursorClick", "()V", &[])?;
+                Ok(())
+            });
+        }
+    });
     ui.on_move_focus({
         let state = state.clone();
         let ui = ui.as_weak();

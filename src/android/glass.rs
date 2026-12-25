@@ -106,6 +106,7 @@ struct BasicWall {
     panel_failed: bool,
     gl: Context,
     texture: Option<glow::Texture>,
+    prev_texture: Option<glow::Texture>,
     revision: i32,
     size: [u32; 2],
 }
@@ -184,6 +185,11 @@ impl BasicWall {
             ui.set_basic_wall(Image::default());
             unsafe { self.gl.delete_texture(texture) };
         }
+        if let Some(texture) = self.prev_texture.take() {
+            ui.set_basic_wall_prev(Image::default());
+            unsafe { self.gl.delete_texture(texture) };
+        }
+        ui.set_wall_fade(1.);
         self.revision = -1;
         ui.set_loading_wall(false);
     }
@@ -207,7 +213,11 @@ impl BasicWall {
         if self.texture.is_none() {
             self.texture = unsafe { self.gl.create_texture().ok() };
         }
-        let Some(tex) = self.texture else { return };
+        if self.prev_texture.is_none() {
+            self.prev_texture = unsafe { self.gl.create_texture().ok() };
+        }
+        // Upload into the spare texture so the visible one can crossfade.
+        let Some(tex) = self.prev_texture else { return };
         let status = wallpaper_frame(
             android,
             ui,
@@ -218,10 +228,20 @@ impl BasicWall {
             0,
         );
         if status > 0 && status != self.revision {
+            let first = self.revision < 0;
             self.revision = status;
+            if !first {
+                if let Some(old) = self.texture {
+                    ui.set_basic_wall_prev(unsafe {
+                        i_slint_renderer_skia::borrowed_rgb565(old.0, target.into())
+                    });
+                }
+                ui.set_wall_fade(0.);
+            }
             ui.set_basic_wall(unsafe {
                 i_slint_renderer_skia::borrowed_rgb565(tex.0, target.into())
             });
+            std::mem::swap(&mut self.texture, &mut self.prev_texture);
             ui.window().request_redraw();
         }
     }
@@ -254,6 +274,12 @@ impl Resume {
             }
             super::release_wallpaper();
         }
+        if let Some(texture) = surface.wall_prev.take() {
+            unsafe { surface.gl.delete_texture(texture) };
+        }
+        ui.set_basic_wall(Image::default());
+        ui.set_basic_wall_prev(Image::default());
+        ui.set_wall_fade(1.);
         if let Some(optics) = &mut surface.optics {
             optics.clear_sheet(&surface.gl, ui);
             optics.drop_poster_tex(&surface.gl);
@@ -363,6 +389,7 @@ pub(super) fn install(
                         panel_failed: false,
                         gl,
                         texture: None,
+                        prev_texture: None,
                         revision: -1,
                         size: [0; 2],
                     });
@@ -556,6 +583,7 @@ struct Glass {
     layer: glow::UniformLocation,
     wall: i32,
     art: Option<[glow::Texture; 2]>,
+    wall_prev: Option<glow::Texture>,
     output: glow::Texture,
     framebuffer: glow::Framebuffer,
     last: Option<(Scene, f32)>,
@@ -748,6 +776,7 @@ impl Glass {
                 layer,
                 wall: 0,
                 art: None,
+                wall_prev: None,
                 parked: false,
                 output,
                 framebuffer,
@@ -821,6 +850,12 @@ impl Glass {
                     unsafe { gl.delete_texture(image) }
                 }
             }
+            if let Some(texture) = self.wall_prev.take() {
+                unsafe { gl.delete_texture(texture) }
+            }
+            ui.set_basic_wall(Image::default());
+            ui.set_basic_wall_prev(Image::default());
+            ui.set_wall_fade(1.);
             self.wall = 0;
         }
         if custom {
@@ -834,10 +869,45 @@ impl Glass {
             if ui.get_check_wall() || self.last.is_none_or(|(last, _)| last.size != scene.size) {
                 ui.set_check_wall(false);
                 let [art, soft] = self.art.unwrap();
-                let status =
-                    wallpaper_frame(android, ui, self.wall, w, h, art, soft.0.get() as i32);
-                if status > 0 {
-                    self.wall = status;
+                if self.wall_prev.is_none() {
+                    self.wall_prev = texture(gl, 1, 1, None).ok();
+                }
+                // Upload into the spare texture; Slint overlays prev->new
+                // with a slow crossfade (wall-fade) above the shader.
+                if let Some(spare) = self.wall_prev {
+                    let status = wallpaper_frame(
+                        android,
+                        ui,
+                        self.wall,
+                        w,
+                        h,
+                        spare,
+                        soft.0.get() as i32,
+                    );
+                    if status > 0 && status != self.wall {
+                        let first = self.wall < 0;
+                        self.wall = status;
+                        if !first {
+                            ui.set_basic_wall_prev(unsafe {
+                                i_slint_renderer_skia::borrowed_rgb565(
+                                    art.0,
+                                    [w as u32, h as u32].into(),
+                                )
+                            });
+                            ui.set_wall_fade(0.);
+                        }
+                        ui.set_basic_wall(unsafe {
+                            i_slint_renderer_skia::borrowed_rgb565(
+                                spare.0,
+                                [w as u32, h as u32].into(),
+                            )
+                        });
+                        if let Some(pair) = &mut self.art {
+                            pair[0] = spare;
+                        }
+                        self.wall_prev = Some(art);
+                        ui.window().request_redraw();
+                    }
                 }
             }
             scene.wall = self.wall;

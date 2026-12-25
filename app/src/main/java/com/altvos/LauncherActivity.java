@@ -114,6 +114,54 @@ public final class LauncherActivity extends NativeActivity {
     public boolean settingsApply(String action, int direction) { return action.startsWith("q:") ? quick.apply(action.substring(2)) : settings().apply(action, direction); }
     public int settingsFlags() { return settings().flags(); }
 
+    private android.media.AudioTrack clickTrack;
+    private long lastClickAt;
+    /** Short カチッ tick on cursor/focus movement (settings: カーソル音). */
+    public void playCursorClick() {
+        try {
+            if (!getPreferences(MODE_PRIVATE).getBoolean("cursorSound", true)) return;
+            android.media.AudioManager audio =
+                    getSystemService(android.media.AudioManager.class);
+            if (audio == null
+                    || audio.getRingerMode() != android.media.AudioManager.RINGER_MODE_NORMAL)
+                return;
+            android.app.NotificationManager nm =
+                    getSystemService(android.app.NotificationManager.class);
+            if (nm != null && nm.getCurrentInterruptionFilter()
+                    != android.app.NotificationManager.INTERRUPTION_FILTER_ALL) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastClickAt < 45) return;
+            lastClickAt = now;
+            if (clickTrack == null) {
+                int rate = 44100, frames = rate * 35 / 1000;
+                short[] pcm = new short[frames];
+                for (int i = 0; i < frames; i++) {
+                    double t = (double) i / rate;
+                    double env = Math.exp(-t * 160);
+                    pcm[i] = (short) (Math.sin(2 * Math.PI * 2100 * t) * env * 9000
+                            + Math.sin(2 * Math.PI * 3400 * t) * env * 3500);
+                }
+                clickTrack = new android.media.AudioTrack.Builder()
+                        .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build())
+                        .setAudioFormat(new android.media.AudioFormat.Builder()
+                                .setSampleRate(rate)
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(pcm.length * 2)
+                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                        .build();
+                clickTrack.write(pcm, 0, pcm.length);
+            }
+            clickTrack.stop();
+            clickTrack.reloadStaticData();
+            clickTrack.play();
+        } catch (RuntimeException ignored) { }
+    }
+
     static final class AppEntry {
         final String packageName;
         final String activityName;

@@ -199,6 +199,21 @@ export component Launcher inherits Window {
     in property <bool> gear;
     in property <bool> enable-shelf:true;
     in property <image> basic-wall;
+    in property <image> basic-wall-prev;
+    in-out property <float> wall-fade: 1;
+    // Slow wallpaper crossfade: Rust sets wall-fade=0 on change, this
+    // timer eases it back to 1 (lite mode fades faster for old GPUs).
+    Timer {
+        running: root.wall-fade < 1; interval: 50ms;
+        triggered => {
+            root.wall-fade = min(1, root.wall-fade
+                + (root.lite-mode ? 0.06 : 0.022) + (1 - root.wall-fade) * 0.03);
+        }
+    }
+    callback cursor-click();
+    changed focused-index => { if root.focused-index >= 0 { root.cursor-click(); } }
+    changed setting-index => { if root.settings-title != "" { root.cursor-click(); } }
+    changed quick-index => { if root.quick >= 0 { root.cursor-click(); } }
     in property <bool> custom-wall:false;
     in property <float> wall-dim;
     in property <bool> loading-wall;
@@ -732,10 +747,16 @@ export component Launcher inherits Window {
     Rectangle {
         visible:!root.settings-opaque;
         width:root.width; height:root.height;
-    if !root.glass-ready && root.basic-wall.width>0: Image {
+    if root.wall-fade<1 && root.basic-wall-prev.width>0: Image {
+        source:root.basic-wall-prev; image-fit:cover;
+        width:root.width*root.expansion; height:root.height*root.expansion;
+        x:(root.width - self.width)/2;y:(root.height - self.height)/2;
+    }
+    if (!root.glass-ready || root.wall-fade<1) && root.basic-wall.width>0: Image {
         source:root.basic-wall; image-fit:cover;
         width:root.width*root.expansion; height:root.height*root.expansion;
         x:(root.width - self.width)/2;y:(root.height - self.height)/2;
+        opacity: root.wall-fade;
     }
     if !root.glass-ready && root.basic-wall.width>0 && root.wall-dim>0: Rectangle {
         background:black; opacity:root.wall-dim;

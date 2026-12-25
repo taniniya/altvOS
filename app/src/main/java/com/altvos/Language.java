@@ -495,6 +495,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使ったアプリ");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
+        put(m, "settings.cursor_sound", "カーソル音");
         put(m, "settings.app_icon", "アプリアイコン");
         put(m, "icon.default", "デフォルト");
         put(m, "icon.mono", "モノクロ");
@@ -865,6 +866,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Recent");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
+        put(m, "settings.cursor_sound", "カーソル音");
         put(m, "settings.app_icon", "アプリアイコン");
         put(m, "icon.default", "デフォルト");
         put(m, "icon.mono", "モノクロ");
@@ -1235,6 +1237,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Недавние");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Лёгкий режим");
+        put(m, "settings.cursor_sound", "Звук курсора");
         put(m, "settings.app_icon", "Значок приложения");
         put(m, "icon.default", "По умолчанию");
         put(m, "icon.mono", "Монохром");
@@ -1605,6 +1608,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "Recent");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Lite mode");
+        put(m, "settings.cursor_sound", "Cursor sound");
         put(m, "settings.app_icon", "App icon");
         put(m, "icon.default", "Default");
         put(m, "icon.mono", "Monochrome");
@@ -1975,6 +1979,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使用");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "轻量模式");
+        put(m, "settings.cursor_sound", "光标音效");
         put(m, "settings.app_icon", "应用图标");
         put(m, "icon.default", "默认");
         put(m, "icon.mono", "单色");
@@ -2345,6 +2350,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "最近使用");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "輕量模式");
+        put(m, "settings.cursor_sound", "游標音效");
         put(m, "settings.app_icon", "應用程式圖示");
         put(m, "icon.default", "預設");
         put(m, "icon.mono", "單色");
@@ -2715,6 +2721,7 @@ private static HashMap<String, String> ja() {
         put(m, "home.recent", "الأخيرة");
         put(m, "control.muse", "Muse");
         put(m, "settings.lite", "الوضع الخفيف");
+        put(m, "settings.cursor_sound", "صوت المؤشر");
         put(m, "settings.app_icon", "أيقونة التطبيق");
         put(m, "icon.default", "افتراضي");
         put(m, "icon.mono", "أحادي اللون");
