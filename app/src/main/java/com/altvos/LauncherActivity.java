@@ -206,6 +206,112 @@ public final class LauncherActivity extends NativeActivity {
         return pixels;
     }
 
+    // ---- altvOS fork features (recent / screensaver / Muse / media / speaker) ----
+    private Assistant assistant;
+    private MediaCard mediaCard;
+    private Speaker speaker;
+    private volatile boolean saverOn;
+    private volatile long lastTouch = System.currentTimeMillis();
+
+    synchronized Assistant assistant() {
+        if (assistant == null) assistant = new Assistant(this);
+        return assistant;
+    }
+    synchronized MediaCard mediaCard() {
+        if (mediaCard == null) mediaCard = new MediaCard(this);
+        return mediaCard;
+    }
+    synchronized Speaker speaker() {
+        if (speaker == null) speaker = new Speaker(this);
+        return speaker;
+    }
+    public void startScreensaver() { saverOn = true; }
+    public String toggleSpeaker() { return speaker().toggle(); }
+
+    private void recordRecent(String pkg) {
+        if (pkg == null || pkg.equals(getPackageName()) || pkg.equals("com.altvos.settings")) return;
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        java.util.ArrayList<String> list = new java.util.ArrayList<>();
+        list.add(pkg);
+        for (String s : prefs.getString("recentApps", "").split("\n"))
+            if (!s.isEmpty() && !s.equals(pkg) && list.size() < 6) list.add(s);
+        prefs.edit().putString("recentApps", String.join("\n", list)).apply();
+    }
+    public String recentApps() {
+        return getPreferences(MODE_PRIVATE).getString("recentApps", "");
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
+    }
+    // Polled by Rust: tab-separated feature state for Slint overlays.
+    public String featureState() {
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        int saverMin = prefs.getInt("saverMinutes", 5);
+        boolean saverEnabled = prefs.getBoolean("saver", true);
+        if (saverEnabled && !saverOn && saverMin > 0
+                && System.currentTimeMillis() - lastTouch > saverMin * 60000L
+                && !(assistant != null && assistant.isOpen())) {
+            saverOn = true;
+        }
+        Assistant a = assistant;
+        MediaCard m = mediaCard();
+        StringBuilder b = new StringBuilder();
+        b.append(a != null && a.isOpen() ? 1 : 0).append('\t')
+         .append(clean(a == null ? "" : a.userText())).append('\t')
+         .append(clean(a == null ? "" : a.replyText())).append('\t')
+         .append(a != null && a.listening() ? 1 : 0).append('\t')
+         .append(m.hasSession() ? 1 : 0).append('\t')
+         .append(clean(m.title())).append('\t')
+         .append(clean(m.artist())).append('\t')
+         .append(m.playing() ? 1 : 0).append('\t')
+         .append(saverOn ? 1 : 0).append('\t')
+         .append(clean(speaker == null ? "" : speaker.status()));
+        return b.toString();
+    }
+    public int[] mediaArt() { return mediaCard().artPixels(); }
+    public void featureAction(String action) {
+        lastTouch = System.currentTimeMillis();
+        switch (action) {
+            case "muse-open": assistant().open(); break;
+            case "muse-close": assistant().close(); break;
+            case "muse-listen": assistant().startListening(); break;
+            case "muse-type": assistant().promptText(); break;
+            case "media-toggle": mediaCard().toggle(); break;
+            case "media-next": mediaCard().next(); break;
+            case "media-prev": mediaCard().prev(); break;
+            case "saver-off": saverOn = false; break;
+            case "speaker-toggle": speaker().toggle(); break;
+            default: break;
+        }
+    }
+
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        lastTouch = System.currentTimeMillis();
+        int code = event.getKeyCode();
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                && (code == android.view.KeyEvent.KEYCODE_VOICE_ASSIST
+                || code == android.view.KeyEvent.KEYCODE_SEARCH
+                || code == android.view.KeyEvent.KEYCODE_ASSIST)) {
+            saverOn = false;
+            assistant().open();
+            return true;
+        }
+        if (saverOn && event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            saverOn = false;
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        lastTouch = System.currentTimeMillis();
+        if (saverOn && event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+            saverOn = false;
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     public boolean openApp(String packageName, String activityName, String category) {
         Intent intent = new Intent(Intent.ACTION_MAIN)
                 .setClassName(packageName, activityName)
@@ -215,6 +321,7 @@ public final class LauncherActivity extends NativeActivity {
             ActivityOptions transition = ActivityOptions.makeCustomAnimation(
                     this, R.anim.app_enter, R.anim.launcher_hold);
             getApplicationContext().startActivity(intent, transition.toBundle());
+            recordRecent(packageName);
             return true;
         } catch (ActivityNotFoundException | SecurityException unavailable) {
             return false;

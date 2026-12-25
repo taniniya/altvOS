@@ -541,6 +541,22 @@ export component Launcher inherits Window {
     in property <string> copy-setup-ok;
     in property <string> copy-no-network;
     in property <string> copy-parental;
+    in property <string> copy-recent;
+    in property <int> recent-count;
+    in property <bool> muse-open;
+    in property <string> muse-user;
+    in property <string> muse-reply;
+    in property <bool> muse-listening;
+    in property <bool> media-has;
+    in property <string> media-title;
+    in property <string> media-artist;
+    in property <bool> media-playing;
+    in property <image> media-art;
+    in property <bool> saver-on;
+    in property <string> speaker-status;
+    callback feature-action(string);
+    callback feature-tick();
+    Timer { running: root.active; interval: 700ms; triggered => { root.feature-tick(); } }
     in property <[string]> control-labels;
     in property <[string]> quick-titles;
     Timer {
@@ -574,6 +590,14 @@ export component Launcher inherits Window {
                     if key==Key.DownArrow || key==Key.RightArrow { root.setup-secondary=true; }
                     if key==Key.UpArrow || key==Key.LeftArrow { root.setup-secondary=false; }
                 }
+                return true;
+            }
+            if root.saver-on { root.feature-action("saver-off"); return true; }
+            if root.muse-open {
+                if key==Key.Back || key==Key.Escape { root.feature-action("muse-close"); }
+                else if key==Key.Return && !repeat { root.feature-action("muse-listen"); }
+                else if key==Key.LeftArrow { root.feature-action("muse-type"); }
+                else if key==Key.RightArrow { root.feature-action("speaker-toggle"); }
                 return true;
             }
             if root.launching {
@@ -897,6 +921,11 @@ export component Launcher inherits Window {
             y:parent.height*1.20; font-size:root.unit*0.25; overflow:elide;
         }
         TouchArea { clicked => { root.open-app(entry.slot); } }
+    }
+    if root.recent-count>0 && root.focused-row>=1 && root.settings-title=="" && root.quick<0: Text {
+        text: root.copy-recent; color: #ffffffb3; font-size: root.unit*0.24; font-weight: 600;
+        x: (root.width - root.step * root.columns + root.step - root.tile-width) / 2;
+        y: root.grid-top + root.pitch - root.unit*0.42;
     }
     if root.applications.length == 0: Text {
         y: root.grid-top;
@@ -1237,5 +1266,83 @@ export component Launcher inherits Window {
         Text { text: "OK長押しでメニュー"; color: #ffffff99; font-size: root.unit*0.22;
             x: 0; width: parent.width; y: root.unit*5.62;
             horizontal-alignment: center; }
+    }
+
+    // Music card: minimal, bottom-left, only with an active media session.
+    if root.media-has && !root.saver-on && root.settings-title=="" && root.quick<0 && !root.muse-open: Rectangle {
+        x: root.unit*0.55; y: root.height - root.unit*1.55;
+        width: root.unit*4.6; height: root.unit*1.05;
+        border-radius: root.unit*0.28; background: #141c22d9;
+        if root.media-art.width>0: Image {
+            source: root.media-art; x: root.unit*0.14; y: root.unit*0.14;
+            width: root.unit*0.77; height: self.width; image-fit: cover;
+        }
+        Text { text: root.media-title; color: white; font-size: root.unit*0.24; font-weight: 600;
+            x: root.unit*1.08; y: root.unit*0.16; width: root.unit*2.5; overflow: elide; }
+        Text { text: root.media-artist; color: #ffffffa6; font-size: root.unit*0.2;
+            x: root.unit*1.08; y: root.unit*0.52; width: root.unit*2.5; overflow: elide; }
+        for btn[i] in [
+            {label: "⏮", act: "media-prev"},
+            {label: root.media-playing ? "⏸" : "▶", act: "media-toggle"},
+            {label: "⏭", act: "media-next"},
+        ]: Rectangle {
+            x: root.unit*(3.55 + i*0.36); y: root.unit*0.32;
+            width: root.unit*0.34; height: self.width; border-radius: self.width/2;
+            background: touch.pressed ? #5b7c99b3 : transparent;
+            Text { text: btn.label; color: white; font-size: root.unit*0.2;
+                horizontal-alignment: center; vertical-alignment: center; }
+            touch := TouchArea { clicked => { root.feature-action(btn.act); } }
+        }
+    }
+    // Muse assistant overlay.
+    if root.muse-open: Rectangle {
+        width: root.width; height: root.height; background: #00000066;
+        TouchArea { clicked => { root.feature-action("muse-close"); } }
+        Rectangle {
+            x: (root.width - self.width)/2; y: root.height*0.16;
+            width: root.unit*8.6; height: root.unit*4.9;
+            border-radius: root.unit*0.4; background: #141c22f2;
+            Text { text: "Muse"; color: white; font-size: root.unit*0.42; font-weight: 700;
+                x: root.unit*0.5; y: root.unit*0.35; }
+            Rectangle {
+                x: root.unit*7.35; y: root.unit*0.32; width: root.unit*0.72; height: self.width;
+                border-radius: self.width/2;
+                background: root.muse-listening ? #ff453a : #3a4a5580;
+                Text { text: "🎙"; font-size: root.unit*0.34;
+                    horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.feature-action("muse-listen"); } }
+            }
+            if root.muse-user!="": Rectangle {
+                x: root.unit*2.6; y: root.unit*1.25; width: root.unit*5.5;
+                height: root.unit*0.85; border-radius: root.unit*0.3; background: #0a84ff;
+                Text { text: root.muse-user; color: white; font-size: root.unit*0.26;
+                    x: root.unit*0.3; width: parent.width - root.unit*0.6;
+                    height: parent.height; vertical-alignment: center; wrap: word-wrap; }
+            }
+            Rectangle {
+                x: root.unit*0.5; y: root.unit*2.35; width: root.unit*7.6;
+                height: root.unit*1.7; border-radius: root.unit*0.3; background: #ffffff1f;
+                Text { text: root.muse-listening ? "聞いてるよ…" : root.muse-reply;
+                    color: white; font-size: root.unit*0.28;
+                    x: root.unit*0.3; width: parent.width - root.unit*0.6;
+                    height: parent.height; vertical-alignment: center; wrap: word-wrap; }
+            }
+            Text { text: "OK: 話す　←: 入力　→: スピーカー　戻る: 閉じる";
+                color: #ffffff80; font-size: root.unit*0.2;
+                x: 0; width: parent.width; y: root.unit*4.35; horizontal-alignment: center; }
+            if root.speaker-status!="": Text { text: root.speaker-status;
+                color: #ffffffa6; font-size: root.unit*0.19;
+                x: 0; width: parent.width; y: root.unit*4.62; horizontal-alignment: center; }
+        }
+    }
+    // Screensaver: big clock over the wallpaper, any key/touch exits.
+    if root.saver-on: Rectangle {
+        width: root.width; height: root.height; background: #0000008c;
+        Text { text: root.clock; color: white; font-size: root.unit*1.5; font-weight: 200;
+            x: 0; width: parent.width; y: root.height*0.34; horizontal-alignment: center; }
+        Text { text: root.today; color: #ffffffb3; font-size: root.unit*0.36;
+            x: 0; width: parent.width; y: root.height*0.34 + root.unit*1.75;
+            horizontal-alignment: center; }
+        TouchArea { clicked => { root.feature-action("saver-off"); } }
     }
 }

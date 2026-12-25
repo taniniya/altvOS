@@ -458,6 +458,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "アプリを起動できませんでした");
         put(m, "error.unavailable", "このデバイスではこの操作を利用できません");
         put(m, "error.settings", "Android 設定を読み込めませんでした");
+        put(m, "settings.saver", "スクリーンセーバー");
+        put(m, "settings.saver_minutes", "開始までの時間");
+        put(m, "settings.saver_now", "今すぐ開始");
+        put(m, "settings.minutes", "分");
+        put(m, "settings.music_card", "音楽カード（通知アクセス）");
+        put(m, "settings.speaker", "スピーカー化");
+        put(m, "settings.speaker_status", "スピーカー状態");
+        put(m, "settings.api_unset", "未設定");
+        put(m, "settings.api_set", "設定済み");
+        put(m, "home.recent", "最近使ったアプリ");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
         return m;
     }
@@ -781,6 +792,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "アプリを起動できませんでした");
         put(m, "error.unavailable", "このデバイスではこの操作を利用できません");
         put(m, "error.settings", "Android 設定を読み込めませんでした");
+        put(m, "settings.saver", "スクリーンセーバー");
+        put(m, "settings.saver_minutes", "開始までの時間");
+        put(m, "settings.saver_now", "今すぐ開始");
+        put(m, "settings.minutes", "分");
+        put(m, "settings.music_card", "音楽カード（通知アクセス）");
+        put(m, "settings.speaker", "スピーカー化");
+        put(m, "settings.speaker_status", "スピーカー状態");
+        put(m, "settings.api_unset", "未設定");
+        put(m, "settings.api_set", "設定済み");
+        put(m, "home.recent", "Recent");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "軽量モード");
         return m;
     }
@@ -1104,6 +1126,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "Не удалось запустить приложение");
         put(m, "error.unavailable", "Действие недоступно на этом устройстве");
         put(m, "error.settings", "Не удалось получить настройки Android");
+        put(m, "settings.saver", "Заставка");
+        put(m, "settings.saver_minutes", "Задержка заставки");
+        put(m, "settings.saver_now", "Запустить сейчас");
+        put(m, "settings.minutes", "мин");
+        put(m, "settings.music_card", "Музыкальная карточка");
+        put(m, "settings.speaker", "Режим динамика");
+        put(m, "settings.speaker_status", "Состояние динамика");
+        put(m, "settings.api_unset", "Не задано");
+        put(m, "settings.api_set", "Задано");
+        put(m, "home.recent", "Недавние");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Лёгкий режим");
         return m;
     }
@@ -1427,6 +1460,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "Could not launch the app");
         put(m, "error.unavailable", "This action is unavailable on this device");
         put(m, "error.settings", "Could not load Android settings");
+        put(m, "settings.saver", "Screensaver");
+        put(m, "settings.saver_minutes", "Screensaver delay");
+        put(m, "settings.saver_now", "Start now");
+        put(m, "settings.minutes", "min");
+        put(m, "settings.music_card", "Music card (notification access)");
+        put(m, "settings.speaker", "Speaker mode");
+        put(m, "settings.speaker_status", "Speaker status");
+        put(m, "settings.api_unset", "Not set");
+        put(m, "settings.api_set", "Set");
+        put(m, "home.recent", "Recent");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "Lite mode");
         return m;
     }
@@ -1750,6 +1794,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "无法启动应用");
         put(m, "error.unavailable", "此设备无法执行该操作");
         put(m, "error.settings", "无法获取 Android 设置");
+        put(m, "settings.saver", "屏幕保护");
+        put(m, "settings.saver_minutes", "屏保延迟");
+        put(m, "settings.saver_now", "立即开始");
+        put(m, "settings.minutes", "分钟");
+        put(m, "settings.music_card", "音乐卡片");
+        put(m, "settings.speaker", "扬声器模式");
+        put(m, "settings.speaker_status", "扬声器状态");
+        put(m, "settings.api_unset", "未设置");
+        put(m, "settings.api_set", "已设置");
+        put(m, "home.recent", "最近使用");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "轻量模式");
         return m;
     }
@@ -2073,6 +2128,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "無法啟動應用程式");
         put(m, "error.unavailable", "此裝置無法執行該操作");
         put(m, "error.settings", "無法取得 Android 設定");
+        put(m, "settings.saver", "螢幕保護");
+        put(m, "settings.saver_minutes", "螢幕保護延遲");
+        put(m, "settings.saver_now", "立即開始");
+        put(m, "settings.minutes", "分鐘");
+        put(m, "settings.music_card", "音樂卡片");
+        put(m, "settings.speaker", "揚聲器模式");
+        put(m, "settings.speaker_status", "揚聲器狀態");
+        put(m, "settings.api_unset", "未設定");
+        put(m, "settings.api_set", "已設定");
+        put(m, "home.recent", "最近使用");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "輕量模式");
         return m;
     }
@@ -2396,6 +2462,17 @@ private static HashMap<String, String> ja() {
         put(m, "error.launch", "تعذر تشغيل التطبيق");
         put(m, "error.unavailable", "هذا الإجراء غير متاح على هذا الجهاز");
         put(m, "error.settings", "تعذر الحصول على إعدادات Android");
+        put(m, "settings.saver", "شاشة التوقف");
+        put(m, "settings.saver_minutes", "تأخير شاشة التوقف");
+        put(m, "settings.saver_now", "ابدأ الآن");
+        put(m, "settings.minutes", "دقيقة");
+        put(m, "settings.music_card", "بطاقة الموسيقى");
+        put(m, "settings.speaker", "وضع السماعة");
+        put(m, "settings.speaker_status", "حالة السماعة");
+        put(m, "settings.api_unset", "غير مضبوط");
+        put(m, "settings.api_set", "مضبوط");
+        put(m, "home.recent", "الأخيرة");
+        put(m, "control.muse", "Muse");
         put(m, "settings.lite", "الوضع الخفيف");
         return m;
     }

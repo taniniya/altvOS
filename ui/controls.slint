@@ -20,6 +20,7 @@ export component Symbol inherits Path {
         :action==7 ? "M1.5 12A10.5 10.5 0 1 1 22.5 12A10.5 10.5 0 1 1 1.5 12"
         :action==8 ? "M6 4.5Q12 5.5 18 4.5C22.5 4 25.9 20.5 21.5 20Q20 20 17 16.7H7Q4 20 2.5 20C-1.9 20.5 1.5 4 6 4.5Z M6 8H7.2V10H9.2V11.2H7.2V13.2H6V11.2H4V10H6Z M14.2 12A1.12 1.12 0 1 0 16.44 12A1.12 1.12 0 1 0 14.2 12 M17.4 9A1.12 1.12 0 1 0 19.64 9A1.12 1.12 0 1 0 17.4 9"
         :action==9 ? "M2 12A10 10 0 1 1 22 12A10 10 0 1 1 2 12 M12 5V7 M6 9Q12 11 18 9 M12 10V13L9 18 M12 13L15 18"
+        :action==17 ? "M12 2L14 10L22 12L14 14L12 22L10 14L2 12L10 10Z M19 3L19.7 5.3L22 6L19.7 6.7L19 9L18.3 6.7L16 6L18.3 5.3Z"
         :action==10 ? "M6 10V7A6 6 0 0 1 18 7V10 M4 10H20V21H4Z M12 14V17"
         :"M2 10A8 8 0 1 1 18 10A8 8 0 1 1 2 10 M16 16L22 22";
 }
@@ -122,7 +123,7 @@ export component Controls inherits Rectangle {
             border-radius:self.width/2;background:#92959270;
         }
         if i!=2: Symbol {
-            action:i==10 && root.compact ? 13 : i;
+            action:i==11 ? 17 : i==10 && root.compact ? 13 : i;
             ink:i==4 && root.network!=root.no-network ? (root.compact && !parent.current ? #00eaff : #009fff) : parent.ink;
             x:parent.is-circle || i>=3 ? (parent.width - self.width)/2 : parent.unit*0.40 - self.width/2;
             y:(parent.height - self.height)/2;

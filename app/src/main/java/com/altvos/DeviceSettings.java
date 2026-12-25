@@ -318,6 +318,9 @@ final class DeviceSettings {
                 toggle(t("settings.glass"), "glass");
                 toggle(t("settings.zoom"), "zoom");
                 toggle(t("settings.clock"), "clock");
+                add(t("settings.saver"), on(prefs.getBoolean("saver", true)), "toggle:saver");
+                add(t("settings.saver_minutes"), prefs.getInt("saverMinutes", 5) + " " + t("settings.minutes"), "saver:minutes");
+                add(t("settings.saver_now"), "", "saver:now");
                 add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
                         on(host.profile.enabled() || host.profile.local()), "toggle:photo");
                 system(t("settings.permissions"), "app:" + host.getPackageName());
@@ -333,6 +336,10 @@ final class DeviceSettings {
                 add(t("settings.volume"), volume + " / " + max, audio.isVolumeFixed() ? "" : "volume");
                 system(t("settings.sound"), Settings.ACTION_SOUND_SETTINGS);
                 system(t("settings.cast"), Settings.ACTION_CAST_SETTINGS);
+                add(t("settings.music_card"), on(host.mediaCard().permissionGranted()), "media:permission");
+                add(t("settings.speaker"), host.speaker().active() ? on(true) : on(false), "speaker:toggle");
+                String spk = host.speaker().status();
+                if (!spk.isEmpty()) info(t("settings.speaker_status"), spk);
                 system(t("settings.slimbox_av"), "vendor");
                 break;
             case "sleep": sleepRows(); break;
@@ -377,6 +384,7 @@ final class DeviceSettings {
                 add(t("settings.setup"), "altvOS", "setup");
                 add(t("settings.auto_updates"), on(UpdateJob.enabled(host)), "toggle:autoUpdates");
                 add(t("settings.check_updates"), "altvOS", "update");
+                add("Muse API", Assistant.apiKey(host).isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "muse:apikey");
                 system(t("settings.system_update"), "android.settings.SYSTEM_UPDATE_SETTINGS");
                 system(t("settings.security"), Settings.ACTION_SECURITY_SETTINGS);
                 system(t("settings.slimbox"), "vendor");
@@ -400,6 +408,19 @@ final class DeviceSettings {
     boolean apply(String action, int direction) {
         try {
             if (action.startsWith("wall:")) return host.walls.apply(action.substring(5), direction);
+            if (action.equals("saver:minutes")) {
+                int[] choices = {1, 3, 5, 10, 15, 30};
+                int cur = prefs.getInt("saverMinutes", 5);
+                int idx = 2;
+                for (int i = 0; i < choices.length; i++) if (choices[i] == cur) idx = i;
+                prefs.edit().putInt("saverMinutes",
+                        choices[Math.floorMod(idx + (direction < 0 ? -1 : 1), choices.length)]).apply();
+                return true;
+            }
+            if (action.equals("saver:now")) { host.startScreensaver(); return true; }
+            if (action.equals("media:permission")) { host.mediaCard().requestPermission(); return true; }
+            if (action.equals("speaker:toggle")) { host.toggleSpeaker(); return true; }
+            if (action.equals("muse:apikey")) { Assistant.promptApiKey(host); return true; }
             if (action.startsWith("language:")) {
                 Language.choose(action.substring(9), Locale.getDefault());
                 prefs.edit().putString("language", Language.preference()).apply();

@@ -149,6 +149,23 @@ impl Android {
                 let tile = visible.remove(i);
                 visible.insert(visible.len().min(COLUMNS - 1), tile);
             }
+            // Recent apps row: dock row stays, recents become the second row.
+            let recent = JString::from(
+                env.call_method(activity, "recentApps", "()Ljava/lang/String;", &[])?
+                    .l()?,
+            );
+            let recent: String = env.get_string(&recent)?.into();
+            let dock = COLUMNS.min(visible.len());
+            let mut recents: Vec<App> = Vec::new();
+            for pkg in recent.lines().take(6) {
+                if let Some(i) = visible[dock..].iter().position(|a| a.package == pkg) {
+                    recents.push(visible.remove(dock + i));
+                }
+            }
+            let at = dock.min(visible.len());
+            for (offset, app) in recents.into_iter().enumerate() {
+                visible.insert(at + offset, app);
+            }
             Ok((visible, hidden))
         })
     }
@@ -275,6 +292,7 @@ impl Android {
         ui.set_copy_setup_ok(self.text("setup.ok").into());
         ui.set_copy_no_network(self.text("no_network").into());
         ui.set_copy_parental(self.text("control.parental").into());
+        ui.set_copy_recent(self.text("home.recent").into());
         ui.set_control_labels(ModelRc::new(VecModel::from(vec![
             self.text("control.home").into(),
             self.text("control.settings").into(),
@@ -287,7 +305,7 @@ impl Android {
             self.text("control.gamepads").into(),
             self.text("control.access").into(),
             self.text("control.security").into(),
-            self.text("control.search").into(),
+            self.text("control.muse").into(),
         ])));
         ui.set_quick_titles(ModelRc::new(VecModel::from(vec![
             "".into(),
@@ -301,7 +319,7 @@ impl Android {
             self.text("quick.remotes").into(),
             self.text("quick.access").into(),
             self.text("quick.protect").into(),
-            self.text("quick.search").into(),
+            "Muse".into(),
         ])));
         ui.set_setup_languages(ModelRc::new(VecModel::from(self.language_choices())));
         ui.set_setup_language(self.language_index());
@@ -1593,7 +1611,14 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     s.sync_focus(&ui);
                 } else if i == 1 {
                     s.open_settings(&ui);
-                } else if (2..=11).contains(&i) {
+                } else if i == 11 {
+                    ui.set_panel(-1);
+                    let _ = s.android.call(|env, a| {
+                        let action = env.new_string("muse-open")?;
+                        env.call_method(a, "featureAction", "(Ljava/lang/String;)V",
+                            &[JValue::Object(&action)])?.v()
+                    });
+                } else if (2..=10).contains(&i) {
                     ui.set_panel(i);
                     if ui.get_optics_ready() && i == 4 {
                         let _ = s
@@ -1725,6 +1750,86 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 state.sync_focus(&ui);
                 state.activate(&ui);
             }
+        }
+    });
+
+    ui.on_feature_action({
+        let state = state.clone();
+        move |action| {
+            let s = state.borrow();
+            let _ = s.android.call(|env, a| {
+                let action = env.new_string(action.as_str())?;
+                env.call_method(a, "featureAction", "(Ljava/lang/String;)V",
+                    &[JValue::Object(&action)])?.v()
+            });
+        }
+    });
+    ui.on_feature_tick({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let s = state.borrow();
+            let state_text = s
+                .android
+                .call(|env, a| {
+                    let value = JString::from(
+                        env.call_method(a, "featureState", "()Ljava/lang/String;", &[])?
+                            .l()?,
+                    );
+                    Ok(env.get_string(&value)?.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            let f: Vec<&str> = state_text.split('\t').collect();
+            if f.len() >= 10 {
+                ui.set_muse_open(f[0] == "1");
+                ui.set_muse_user(f[1].into());
+                ui.set_muse_reply(f[2].into());
+                ui.set_muse_listening(f[3] == "1");
+                let media = f[4] == "1";
+                if media && !ui.get_media_has() {
+                    // Fetch artwork once when a session appears.
+                    if let Ok(pixels) = s.android.call(|env, a| {
+                        let array = JIntArray::from(
+                            env.call_method(a, "mediaArt", "()[I", &[])?.l()?,
+                        );
+                        if array.is_null() || env.get_array_length(&array)? != 96 * 96 {
+                            return Ok(Image::default());
+                        }
+                        let mut data = vec![0; 96 * 96];
+                        env.get_int_array_region(&array, 0, &mut data)?;
+                        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(96, 96);
+                        for (out, pixel) in buffer.make_mut_slice().iter_mut().zip(data) {
+                            let [a, r, g, b] = pixel.to_be_bytes();
+                            *out = Rgba8Pixel::new(r, g, b, a);
+                        }
+                        Ok(Image::from_rgba8(buffer))
+                    }) {
+                        ui.set_media_art(pixels);
+                    }
+                }
+                if !media {
+                    ui.set_media_art(Image::default());
+                }
+                ui.set_media_has(media);
+                ui.set_media_title(f[5].into());
+                ui.set_media_artist(f[6].into());
+                ui.set_media_playing(f[7] == "1");
+                ui.set_saver_on(f[8] == "1");
+                ui.set_speaker_status(f[9].into());
+            }
+            // Recent row size for the section label.
+            let recent = s
+                .android
+                .call(|env, a| {
+                    let value = JString::from(
+                        env.call_method(a, "recentApps", "()Ljava/lang/String;", &[])?
+                            .l()?,
+                    );
+                    Ok(env.get_string(&value)?.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            ui.set_recent_count(recent.lines().filter(|l| !l.is_empty()).count() as i32);
         }
     });
 
