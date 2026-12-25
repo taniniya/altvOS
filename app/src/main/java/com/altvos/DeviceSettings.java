@@ -70,6 +70,7 @@ final class DeviceSettings {
                 | (touch ? 1024 : 0);
     }
 
+    private static long parseLong(String s) { try { return Long.parseLong(s); } catch (Exception e) { return 0; } }
     private static String t(String key) { return Language.t(key); }
     private static String on(boolean value) { return t(value ? "on" : "off"); }
     private void add(String label, String value, String action) {
@@ -310,6 +311,16 @@ final class DeviceSettings {
                 add(t("settings.wall_change"), t("wall.period." + wall.value("interval")), "wall:interval");
                 add(t("settings.dim"), Language.t("percent", wall.value("dim") * 10), "wall:dim");
                 if (!wall.local() || wall.value("count") > 1) add(t("settings.next_wall"), "", "wall:next");
+                add(t("settings.wall_server_url"), wall.serverUrl(), "wall:serverUrl");
+                add(t("settings.wall_server_token"), wall.serverToken().isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "wall:serverToken");
+                add(t("settings.wall_server_refresh"), "", "wall:serverRefresh");
+                String[][] serverItems = wall.serverItems();
+                if (serverItems.length == 0) info(t("settings.wall_server"), t("settings.wall_server_empty"));
+                for (int i = 0; i < serverItems.length; i++) {
+                    String size = serverItems[i].length > 2
+                            ? Formatter.formatFileSize(host, parseLong(serverItems[i][2])) : "";
+                    add(serverItems[i][0], size, "wall:serverPick:" + i);
+                }
                 break;
             case "look":
                 toggleLite();

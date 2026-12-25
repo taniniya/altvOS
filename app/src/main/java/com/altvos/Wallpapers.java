@@ -9,6 +9,10 @@ import android.opengl.GLUtils;
 import android.widget.Toast;
 import java.io.*;
 import java.util.ArrayList;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.util.concurrent.*;
 import static android.opengl.GLES20.*;
 
@@ -76,7 +80,15 @@ final class Wallpapers {
                 edit.putInt(key, Math.floorMod(value(key) + step, 6)).apply();
                 return true;
             case "next": edit.putBoolean("wall", true); break;
-            default: return false;
+            case "serverUrl": promptServerUrl(); return true;
+            case "serverRefresh": refreshServer(); return true;
+            case "serverToken": promptServerToken(); return true;
+            default:
+                if (key.startsWith("serverPick:")) {
+                    pickServer(Integer.parseInt(key.substring(11)));
+                    return true;
+                }
+                return false;
         }
         edit.apply();
         invalidate(key.equals("next") || key.equals("category"));
@@ -134,6 +146,151 @@ final class Wallpapers {
             }
             for (int i = 0; i < MAX_FILES; i++) photo(1 - bank, i).delete();
             message(Language.t("wall.added", count));
+        });
+    }
+
+
+    // ---- Wallpaper server (LAN) -------------------------------------------
+    static final String DEFAULT_SERVER = "https://img.taniniya.f5.si";
+
+    String serverToken() {
+        String token = prefs.getString("wallServerToken", "");
+        return token == null ? "" : token.trim();
+    }
+
+    private String withToken(String address) {
+        String token = serverToken();
+        if (token.isEmpty()) return address;
+        return address + (address.contains("?") ? "&" : "?") + "token="
+                + android.net.Uri.encode(token);
+    }
+
+    String serverUrl() {
+        String url = prefs.getString("wallServer", DEFAULT_SERVER);
+        if (url == null || url.trim().isEmpty()) url = DEFAULT_SERVER;
+        url = url.trim();
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        return url;
+    }
+
+    // Cached server list: lines of name<TAB>path<TAB>size
+    String[][] serverItems() {
+        String raw = prefs.getString("wallServerItems", "");
+        if (raw == null || raw.isEmpty()) return new String[0][];
+        ArrayList<String[]> out = new ArrayList<>();
+        for (String line : raw.split("\n")) {
+            String[] parts = line.split("\t", -1);
+            if (parts.length >= 2) out.add(parts);
+        }
+        return out.toArray(new String[0][]);
+    }
+
+    private void promptServerUrl() {
+        Assistant.showEditor(host, Language.t("settings.wall_server_url"),
+                Language.t("settings.wall_server_hint"),
+                DEFAULT_SERVER, serverUrl(), false,
+                Language.t("dialog.save"), null, null,
+                value -> {
+                    String url = value.trim();
+                    if (url.isEmpty()) url = DEFAULT_SERVER;
+                    if (!url.startsWith("http://") && !url.startsWith("https://"))
+                        url = "http://" + url;
+                    prefs.edit().putString("wallServer", url).apply();
+                    refreshServer();
+                });
+    }
+
+    private byte[] httpGet(String address, int limit) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(15000);
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            try (InputStream in = c.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[16384];
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    limit -= n;
+                    if (limit < 0) throw new IOException("too large");
+                    out.write(buffer, 0, n);
+                }
+                return out.toByteArray();
+            }
+        } finally { c.disconnect(); }
+    }
+
+    private void promptServerToken() {
+        Assistant.showEditor(host, Language.t("settings.wall_server_token"),
+                Language.t("settings.wall_server_token_hint"),
+                "", serverToken(), true,
+                Language.t("dialog.save"), null, null,
+                value -> {
+                    prefs.edit().putString("wallServerToken", value.trim()).apply();
+                    refreshServer();
+                });
+    }
+
+    void refreshServer() {
+        String base = serverUrl();
+        worker.execute(() -> {
+            try {
+                String json = new String(httpGet(withToken(base + "/api/list"), 512 * 1024), "UTF-8");
+                JSONArray items = new JSONArray(json);
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.getJSONObject(i);
+                    String name = item.optString("name").replace("\t", " ").replace("\n", " ");
+                    String path = item.optString("url");
+                    if (name.isEmpty() || path.isEmpty()) continue;
+                    if (sb.length() > 0) sb.append("\n");
+                    sb.append(name).append("\t").append(path)
+                      .append("\t").append(item.optLong("size"));
+                }
+                prefs.edit().putString("wallServerItems", sb.toString()).apply();
+                message(Language.t("wall.server_count", items.length()));
+            } catch (Exception error) {
+                android.util.Log.w("altvOS", "Wallpaper server list failed", error);
+                message(Language.t("wall.server_failed"));
+            }
+        });
+    }
+
+    private void pickServer(int index) {
+        String[][] items = serverItems();
+        if (index < 0 || index >= items.length) return;
+        String base = serverUrl();
+        String path = items[index][1];
+        String address = path.startsWith("http") ? path : base + path;
+        int target = displayWidth();
+        worker.execute(() -> {
+            File temp = new File(host.getCacheDir(), "wallserver-part");
+            try {
+                byte[] data = httpGet(withToken(address), 20 * 1024 * 1024);
+                try (FileOutputStream out = new FileOutputStream(temp)) { out.write(data); }
+                Bitmap image = decode(Uri.fromFile(temp), target);
+                synchronized (this) {
+                    if (closed) { image.recycle(); return; }
+                    int bank = value("bank"), count = value("count");
+                    int slot;
+                    if (count > 0 && count < MAX_FILES) { slot = count; count++; }
+                    else if (count >= MAX_FILES) { slot = value("index"); }
+                    else { bank = 1 - bank; slot = 0; count = 1; }
+                    try (FileOutputStream out = new FileOutputStream(photo(bank, slot))) {
+                        if (!image.compress(Bitmap.CompressFormat.JPEG, 90, out))
+                            throw new IOException();
+                    } finally { image.recycle(); }
+                    prefs.edit().putLong("album", System.currentTimeMillis())
+                            .putInt("bank", bank).putInt("count", count).putInt("index", slot)
+                            .putBoolean("local", true).putBoolean("wall", true)
+                            .putLong("since", System.currentTimeMillis()).apply();
+                    invalidate(false);
+                    changed.set(true);
+                }
+                message(Language.t("wall.server_applied"));
+            } catch (Exception | OutOfMemoryError error) {
+                android.util.Log.w("altvOS", "Wallpaper server pick failed", error);
+                message(Language.t("wall.server_failed"));
+            } finally { temp.delete(); }
         });
     }
 

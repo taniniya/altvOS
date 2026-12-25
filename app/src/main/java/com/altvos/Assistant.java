@@ -264,7 +264,7 @@ final class Assistant {
 
     // Same dialog shape as QuickControls.editor: the launcher window itself
     // cannot take text input, so the dialog window re-enables the IME.
-    private static void showEditor(LauncherActivity host, String title, String message,
+    static void showEditor(LauncherActivity host, String title, String message,
             String hint, String initial, boolean password, String positive,
             String neutral, Runnable neutralAction, Consumer<String> done) {
         host.runOnUiThread(() -> {

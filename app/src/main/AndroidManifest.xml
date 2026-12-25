@@ -59,7 +59,7 @@
         </intent>
     </queries>
 
-    <application
+    <application android:usesCleartextTraffic="true"
         android:banner="@drawable/tv_banner"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
