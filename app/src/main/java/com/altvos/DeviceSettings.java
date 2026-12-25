@@ -331,12 +331,12 @@ final class DeviceSettings {
                 Wallpapers wall = host.walls;
                 add(t("settings.wall"), on(wall.enabled()), "wall:enabled");
                 toggle(t("settings.shelf"), "shelf");
-                add(t("settings.source"), wall.local() ? t("settings.photos") : "Wallhaven", "wall:source");
+                add(t("settings.source"), wall.sourceName(), "wall:source");
                 add(t("settings.pick"), wall.value("count") + " / 12", "wall:pick");
-                if (!wall.local()) add(t("settings.category"), t("wall.cat." + wall.value("category")), "wall:category");
+                if (wall.source() == 0) add(t("settings.category"), t("wall.cat." + wall.value("category")), "wall:category");
                 add(t("settings.wall_change"), t("wall.period." + wall.value("interval")), "wall:interval");
                 add(t("settings.dim"), Language.t("percent", wall.value("dim") * 10), "wall:dim");
-                if (!wall.local() || wall.value("count") > 1) add(t("settings.next_wall"), "", "wall:next");
+                if (wall.source() == 0 || wall.rotationCount() > 1) add(t("settings.next_wall"), "", "wall:next");
                 add(t("settings.wall_server_url"), wall.serverUrl(), "wall:serverUrl");
                 add(t("settings.wall_server_token"), wall.serverToken().isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "wall:serverToken");
                 add(t("settings.wall_server_refresh"), "", "wall:serverRefresh");

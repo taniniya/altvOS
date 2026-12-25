@@ -37,7 +37,20 @@ final class Wallpapers {
     }
 
     boolean enabled() { return prefs.getBoolean("wall", false); }
-    boolean local() { return prefs.getBoolean("local", false); }
+    // Wallpaper source: 0=Wallhaven, 1=local photos, 2=wallpaper server.
+    int source() {
+        if (prefs.contains("wallSource")) return prefs.getInt("wallSource", 0);
+        if (prefs.getBoolean("local", false)) return 1;
+        if (!serverToken().isEmpty() && serverItems().length > 0) return 2;
+        return 0;
+    }
+    boolean local() { return source() == 1; }
+    boolean server() { return source() == 2; }
+    String sourceName() {
+        return source() == 2 ? Language.t("settings.source_server")
+                : source() == 1 ? Language.t("settings.photos") : "Wallhaven";
+    }
+    int rotationCount() { return server() ? value("srvCount") : value("count"); }
     int value(String key) { return prefs.getInt(key, 0); }
 
     private void message(String text) {
@@ -64,10 +77,18 @@ final class Wallpapers {
         switch (key) {
             case "pick": pick(); return true;
             case "enabled": edit.putBoolean("wall", !enabled()); break;
-            case "source":
-                if (!local() && value("count") == 0) { pick(); return true; }
-                edit.putBoolean("local", !local()).putBoolean("wall", true);
-                break;
+            case "source": {
+                int nextSource = Math.floorMod(source() + step, 3);
+                if (nextSource == 1 && value("count") == 0) { pick(); return true; }
+                if (nextSource == 2 && serverToken().isEmpty()) { promptServerToken(); return true; }
+                edit.putInt("wallSource", nextSource)
+                        .putBoolean("local", nextSource == 1).putBoolean("wall", true);
+                edit.apply();
+                invalidate(false);
+                if (nextSource == 2) syncServerAlbum();
+                changed.set(true);
+                return true;
+            }
             case "category":
                 edit.putInt(key, Math.floorMod(value(key) + step, WallpaperPolicy.CATEGORIES.length))
                         .putBoolean("wall", true);
@@ -139,7 +160,7 @@ final class Wallpapers {
                 if (closed) return;
                 if (count == 0) { message(Language.t("wall.open_failed")); return; }
                 prefs.edit().putLong("album", System.currentTimeMillis()).putInt("bank", bank).putInt("count", count).putInt("index", 0)
-                        .putBoolean("local", true).putBoolean("wall", true)
+                        .putBoolean("local", true).putInt("wallSource", 1).putBoolean("wall", true)
                         .putLong("since", System.currentTimeMillis()).apply();
                 invalidate(false);
                 changed.set(true);
@@ -248,6 +269,13 @@ final class Wallpapers {
                 }
                 prefs.edit().putString("wallServerItems", sb.toString()).apply();
                 message(Language.t("wall.server_count", items.length()));
+                if (items.length() > 0) {
+                    prefs.edit().putInt("wallSource", 2).putBoolean("local", false)
+                            .putBoolean("wall", true).apply();
+                    synchronized (Wallpapers.this) { invalidate(false); }
+                    changed.set(true);
+                    syncServerAlbum();
+                }
             } catch (Exception error) {
                 android.util.Log.w("altvOS", "Wallpaper server list failed", error);
                 message(Language.t("wall.server_failed"));
@@ -281,7 +309,8 @@ final class Wallpapers {
                     } finally { image.recycle(); }
                     prefs.edit().putLong("album", System.currentTimeMillis())
                             .putInt("bank", bank).putInt("count", count).putInt("index", slot)
-                            .putBoolean("local", true).putBoolean("wall", true)
+                            .putBoolean("local", false).putInt("wallSource", 2)
+                            .putInt("srvIndex", index).putBoolean("wall", true)
                             .putLong("since", System.currentTimeMillis()).apply();
                     invalidate(false);
                     changed.set(true);
@@ -291,6 +320,45 @@ final class Wallpapers {
                 android.util.Log.w("altvOS", "Wallpaper server pick failed", error);
                 message(Language.t("wall.server_failed"));
             } finally { temp.delete(); }
+        });
+    }
+
+    private File serverPhoto(int i) {
+        return new File(host.getFilesDir(), "wall-srv-" + i + ".jpg");
+    }
+
+    // Download every server image (max 12) so rotation/screensaver use the
+    // server album offline and never touch Wallhaven.
+    void syncServerAlbum() {
+        String[][] items = serverItems();
+        if (items.length == 0) { refreshServer(); return; }
+        String base = serverUrl();
+        int target = displayWidth();
+        worker.execute(() -> {
+            int count = 0;
+            for (int i = 0; i < Math.min(MAX_FILES, items.length); i++) {
+                String path = items[i][1];
+                String address = path.startsWith("http") ? path : base + path;
+                File temp = new File(host.getCacheDir(), "wallsrv-part");
+                try {
+                    byte[] data = httpGet(withToken(address), 20 * 1024 * 1024);
+                    try (FileOutputStream out = new FileOutputStream(temp)) { out.write(data); }
+                    Bitmap image = decode(Uri.fromFile(temp), target);
+                    try (FileOutputStream out = new FileOutputStream(serverPhoto(count))) {
+                        if (image.compress(Bitmap.CompressFormat.JPEG, 90, out)) count++;
+                    } finally { image.recycle(); }
+                } catch (Exception | OutOfMemoryError error) {
+                    android.util.Log.w("altvOS", "Wallpaper server sync item failed", error);
+                } finally { temp.delete(); }
+            }
+            if (count > 0) {
+                synchronized (Wallpapers.this) {
+                    prefs.edit().putInt("srvCount", count)
+                            .putInt("srvIndex", Math.floorMod(value("srvIndex"), count))
+                            .putLong("srvAlbum", System.currentTimeMillis()).apply();
+                    if (server()) { invalidate(false); changed.set(true); }
+                }
+            }
         });
     }
 
@@ -345,6 +413,7 @@ final class Wallpapers {
     }
 
     private String frameKey(boolean own, int index, int category, String path) {
+        if (server()) return "server:" + prefs.getLong("srvAlbum", 0) + ":" + index;
         return own ? "photo:" + prefs.getLong("album", 0) + ":" + index
                 : "web:" + category + ":" + path;
     }
@@ -354,13 +423,17 @@ final class Wallpapers {
         File temp = new File(host.getCacheDir(), "wallhaven-part");
         Bitmap image = null;
         boolean failed = false;
-        int category = value("category"), index = value("index");
-        boolean own = local();
+        int category = value("category");
+        boolean own = local() || server();
+        int index = server() ? value("srvIndex") : value("index");
         String path = null;
         try {
             if (own) {
-                index = (index + (next ? 1 : 0)) % value("count");
-                image = decode(Uri.fromFile(photo(value("bank"), index)), w);
+                int total = Math.max(1, rotationCount());
+                index = Math.floorMod(index + (next ? 1 : 0), total);
+                File file = server() ? serverPhoto(index) : photo(value("bank"), index);
+                if (server() && !file.exists()) syncServerAlbum();
+                image = decode(Uri.fromFile(file), w);
             } else if (!next && cache.exists() && category == value("cachedCategory")) {
                 image = decode(Uri.fromFile(cache), w);
             } else {
@@ -408,9 +481,11 @@ final class Wallpapers {
                     retry = System.currentTimeMillis() + 300000;
                     advance = true;
                     if (!own) message(Language.t("wall.load_failed"));
+                    else if (server()) message(Language.t("wall.server_failed"));
                 } else {
                     SharedPreferences.Editor edit = prefs.edit();
-                    if (own) edit.putInt("index", index);
+                    if (server()) edit.putInt("srvIndex", index);
+                    else if (own) edit.putInt("index", index);
                     else if (path != null && temp.renameTo(cache))
                         edit.putString("lastWall", path).putInt("cachedCategory", category);
                     else if (path != null) edit.putString("lastWall", path).remove("cachedCategory");
@@ -428,7 +503,7 @@ final class Wallpapers {
     }
 
     private boolean due(long now) {
-        return (!local() || value("count") > 1)
+        return (source() == 0 || rotationCount() > 1)
                 && WallpaperPolicy.due(value("interval"), now - prefs.getLong("since", 0));
     }
 
@@ -469,14 +544,16 @@ final class Wallpapers {
         }
         // The previous frame stays visible while a due rotation loads. Never
         // invalidate an in-flight worker by advancing its generation here.
-        if (current < 0 && frameCache.restore(frameKey(local(), value("index"),
+        if (current < 0 && frameCache.restore(frameKey(local() || server(),
+                server() ? value("srvIndex") : value("index"),
                 value("category"), prefs.getString("lastWall", "")), target, art, soft)) {
             if (revision <= 0) revision = generation;
             return revision;
         }
         if (loading) return -1;
         long now = System.currentTimeMillis();
-        if (now < retry && (current > 0 || !new File(host.getCacheDir(), "wallhaven-current").exists() || local())) return 0;
+        if (now < retry && (current > 0 || source() != 0
+                || !new File(host.getCacheDir(), "wallhaven-current").exists())) return 0;
         boolean next = now >= retry && (advance || due(now));
         if (current == revision && !next) return current;
         loading = true;

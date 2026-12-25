@@ -182,6 +182,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "アカウントを追加");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "ソース");
+        put(m, "settings.source_server", "サーバー");
         put(m, "settings.photos", "マイフォト");
         put(m, "settings.pick", "ディスクから選択");
         put(m, "settings.category", "カテゴリ");
@@ -538,6 +539,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "アカウントを追加");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "ソース");
+        put(m, "settings.source_server", "サーバー");
         put(m, "settings.photos", "マイフォト");
         put(m, "settings.pick", "ディスクから選択");
         put(m, "settings.category", "カテゴリ");
@@ -894,6 +896,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "Добавить аккаунт");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "Источник");
+        put(m, "settings.source_server", "Server");
         put(m, "settings.photos", "Мои фото");
         put(m, "settings.pick", "Выбрать с диска");
         put(m, "settings.category", "Категория");
@@ -1250,6 +1253,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "Add Account");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "Source");
+        put(m, "settings.source_server", "Server");
         put(m, "settings.photos", "My Photos");
         put(m, "settings.pick", "Choose from Disk");
         put(m, "settings.category", "Category");
@@ -1606,6 +1610,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "添加账户");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "来源");
+        put(m, "settings.source_server", "Server");
         put(m, "settings.photos", "我的照片");
         put(m, "settings.pick", "从磁盘选择");
         put(m, "settings.category", "类别");
@@ -1962,6 +1967,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "新增帳戶");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "來源");
+        put(m, "settings.source_server", "Server");
         put(m, "settings.photos", "我的照片");
         put(m, "settings.pick", "從磁碟選擇");
         put(m, "settings.category", "類別");
@@ -2318,6 +2324,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.add_account", "إضافة حساب");
         put(m, "settings.shelf", "Top Shelf");
         put(m, "settings.source", "المصدر");
+        put(m, "settings.source_server", "Server");
         put(m, "settings.photos", "صوري");
         put(m, "settings.pick", "اختيار من القرص");
         put(m, "settings.category", "الفئة");
