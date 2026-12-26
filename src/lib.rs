@@ -41,3 +41,12 @@ pub unsafe extern "C" fn strtof_l(
     }
     unsafe { strtof(s, end) }
 }
+
+// mallopt is API 26+ in bionic; Slint's idle trim calls mallopt(M_PURGE)
+// unconditionally, which made dlopen fail on API 25 (tank). Provide a
+// local no-op so the library loads; page purging is simply skipped.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mallopt(_option: core::ffi::c_int, _value: core::ffi::c_int) -> core::ffi::c_int {
+    0
+}

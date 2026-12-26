@@ -34,8 +34,8 @@ android {
         applicationId = "com.altvos"
         minSdk = minimumAndroidApi
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.7.5"
+        versionCode = 19
+        versionName = "0.7.6"
     }
 
     compileOptions {
