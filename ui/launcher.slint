@@ -812,8 +812,8 @@ export component Launcher inherits Window {
             }
 
         remote := FocusScope {
-        key-pressed(event) => { return root.handle-key(key, repeat) ? accept : reject; }
-        key-released(event) => { return root.handle-key-up(key) ? accept : reject; }
+        key-pressed(event) => { return root.handle-key(event.text, event.repeat) ? accept : reject; }
+        key-released(event) => { return root.handle-key-up(event.text) ? accept : reject; }
     }
 
     // Keep the grid alive for Back, but stop painting it under the opaque menu.
