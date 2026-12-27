@@ -680,8 +680,8 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.closing {
-                if event.repeat && (event.text == Key.Back || event.text == Key.Escape) {
-                    return accept;
+                if repeat && (key == Key.Back || key == Key.Escape) {
+                    return true;
                 }
                 root.finish-close();
             }
@@ -713,17 +713,17 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.settings-shown {
-                if event.text!=Key.Return { root.setting-pressed=false; }
-                if event.text==Key.Back || event.text==Key.Escape {
+                if key!=Key.Return { root.setting-pressed=false; }
+                if key==Key.Back || key==Key.Escape {
                     root.setting(-1,0);
                 } else if key==Key.UpArrow || key==Key.DownArrow {
                     root.dismiss();
-                    root.move-setting(event.text==Key.UpArrow ? -1 : 1);
-                } else if event.text==Key.LeftArrow || event.text==Key.RightArrow {
-                    if !event.repeat || root.settings-rows[root.setting-index].action=="volume" {
-                        root.setting(root.setting-index,event.text==Key.LeftArrow ? -1 : 1);
+                    root.move-setting(key==Key.UpArrow ? -1 : 1);
+                } else if key==Key.LeftArrow || key==Key.RightArrow {
+                    if !repeat || root.settings-rows[root.setting-index].action=="volume" {
+                        root.setting(root.setting-index,key==Key.LeftArrow ? -1 : 1);
                     }
-                } else if event.text==Key.Return && !event.repeat {
+                } else if key==Key.Return && !repeat {
                     if root.setting-index>=0 && root.setting-index<root.settings-rows.length
                         && root.settings-rows[root.setting-index].action!=""
                         && root.settings-rows[root.setting-index].action!="header" {
@@ -795,7 +795,7 @@ export component Launcher inherits Window {
             if key==Key.Return && root.setting-pressed {
                 root.setting-pressed=false;
                 if root.settings-shown && root.active { root.setting(root.setting-index,0); }
-                return accept;
+                return true;
             }
             if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 { return true; }
             if root.glass-ready && key==Key.Back { return true; }
@@ -812,8 +812,8 @@ export component Launcher inherits Window {
             }
 
         remote := FocusScope {
-        key-pressed(event) => { return root.handle-key(event.text, event.repeat) ? accept : reject; }
-        key-released(event) => { return root.handle-key-up(event.text) ? accept : reject; }
+        key-pressed(event) => { return root.handle-key(key, repeat) ? accept : reject; }
+        key-released(event) => { return root.handle-key-up(key) ? accept : reject; }
     }
 
     // Keep the grid alive for Back, but stop painting it under the opaque menu.
