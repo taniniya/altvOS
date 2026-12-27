@@ -20,9 +20,11 @@ import android.util.LruCache;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 
 
@@ -32,24 +34,26 @@ final class Shelf {
         Bitmap pixels;
 
         // The native loader lends this buffer only for the duration of this call.
-        // Never retain it. ARGB_8888 memory on Android is premultiplied RGBA.
+        // Never retain it. Posters are opaque RGB_565 (2 bytes per pixel, LE).
         boolean copyPoster(java.nio.ByteBuffer out) {
             Bitmap src = pixels;
             pixels = null;
             if (src == null) return false;
             try {
                 if (src.getWidth()!=640 || src.getHeight()!=360) return false;
-                if (src.getConfig()==Bitmap.Config.ARGB_8888 && src.getRowBytes()==640*4) {
+                if (src.getConfig()==Bitmap.Config.RGB_565 && src.getRowBytes()==640*2) {
                     src.copyPixelsToBuffer(out);
                 } else {
                     int[] line = new int[640];
                     for (int y=0; y<360; y++) {
                         src.getPixels(line,0,640,0,y,640,1);
                         for (int color : line) {
-                            int a=color>>>24;
-                            for (int shift=16; shift>=0; shift-=8)
-                                out.put((byte)((((color>>shift)&255)*a+127)/255));
-                            out.put((byte)a);
+                            int r = (color >> 16) & 255;
+                            int g = (color >> 8) & 255;
+                            int b = color & 255;
+                            int px = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+                            out.put((byte) (px & 0xFF));
+                            out.put((byte) ((px >> 8) & 0xFF));
                         }
                     }
                 }
@@ -113,8 +117,9 @@ final class Shelf {
         }
     }
 
-    private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
-    private final ExecutorService images = Executors.newFixedThreadPool(2);
+    private final ScheduledThreadPoolExecutor worker = timedScheduler();
+    private final ExecutorService images = new ThreadPoolExecutor(
+            0, 2, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private Future<?> scheduled;
     private CancellationSignal current;
     private Card[] result;
@@ -126,11 +131,18 @@ final class Shelf {
     private static final String[] COLUMNS = {"package_name", "title", "intent_uri",
             "poster_art_uri", "thumbnail_uri", "season_display_number", "episode_display_number",
             "duration_millis", "last_playback_position_millis", "preview_video_uri"};
-    private final LruCache<String, byte[]> cache = new LruCache<String, byte[]>(2 * 1024 * 1024) {
+    private final LruCache<String, byte[]> cache = new LruCache<String, byte[]>(512 * 1024) {
         @Override protected int sizeOf(String key, byte[] value) { return value.length; }
     };
 
-    private final ScheduledThreadPoolExecutor warm = new ScheduledThreadPoolExecutor(1);
+    private final ScheduledThreadPoolExecutor warm = timedScheduler();
+
+    private static ScheduledThreadPoolExecutor timedScheduler() {
+        ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(1);
+        exec.setKeepAliveTime(30L, TimeUnit.SECONDS);
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     private CancellationSignal warming;
     private static final long TTL = 60_000L;
     private static final long MAX_AGE = 24 * 60 * TTL;
@@ -473,7 +485,7 @@ final class Shelf {
             } else return null;
             if (signal.isCanceled() || options.outWidth <= 0 || options.outHeight <= 0) return null;
             options.inJustDecodeBounds = false;
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            options.inPreferredConfig = Bitmap.Config.RGB_565;
             if (android.os.Build.VERSION.SDK_INT >= 26)
                 options.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
             options.inSampleSize = 1;

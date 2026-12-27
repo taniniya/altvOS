@@ -1,4 +1,4 @@
 <resources>
     <string name="power_label">altvOS · Power Menu</string>
-    <string name="power_description">Opens the system power menu only when you press Power in altvOS. The service does not read screen content or track actions.</string>
+    <string name="power_description">Opens the system power menu when you press Power in altvOS and, if enabled in settings, redirects the Home button back from the stock launcher. The service does not read screen content.</string>
 </resources>

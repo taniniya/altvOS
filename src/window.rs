@@ -4,10 +4,10 @@ use std::ops::Range;
 pub(crate) const COLUMNS: usize = 6;
 
 pub(crate) fn resident(row: usize, count: usize) -> Range<usize> {
-    // The first lift shows three rows below the Dock. Keep the complete
-    // first viewport, including the bottom row during the reverse transition.
-    let end = (row + 3).max(4);
-    (row.saturating_sub(2) * COLUMNS).min(count)..(end * COLUMNS).min(count)
+    // At rest in Dock keep 3 rows warm (Dock + next 2 rows). While scrolling
+    // keep 4 rows (1 above + current + 2 below) to bound icon RAM.
+    let end = row + 3;
+    (row.saturating_sub(1) * COLUMNS).min(count)..(end * COLUMNS).min(count)
 }
 
 // The selected app loads first, followed by its row and adjacent rows.
@@ -42,12 +42,11 @@ mod tests {
 
     #[test]
     fn bounded_and_first_lift_keeps_all_visible_rows() {
-        assert_eq!(resident(0, 10000), 0..24);
-        assert_eq!(resident(0, 49), resident(1, 49));
-        assert_eq!(resident(0, 17), resident(1, 17));
+        assert_eq!(resident(0, 10000), 0..18);
+        assert_eq!(resident(0, 17), 0..17);
         assert_eq!(resident(1, 10000), 0..24);
-        assert_eq!(resident(90, 10000).len(), 30);
-        assert_eq!(resident(3, 19), 6..19);
+        assert_eq!(resident(90, 10000).len(), 24);
+        assert_eq!(resident(3, 19), 12..19);
         assert_eq!(resident(0, 0), 0..0);
     }
 

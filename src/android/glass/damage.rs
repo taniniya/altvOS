@@ -68,7 +68,7 @@ pub(super) struct FrameDamage {
     set_damage: SetDamage,
     background: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
     history: [Option<Layer>; 4],
-    phase: (bool, bool, bool),
+    phase: (bool, bool, bool, bool, bool),
     motion: Option<(i32, Bounds, Instant)>,
     resting_since: Option<Instant>,
 }
@@ -92,7 +92,7 @@ impl FrameDamage {
             set_damage: unsafe { get_damage_proc(c"eglSetDamageRegionKHR".as_ptr())? },
             background: i_slint_renderer_skia::OpaqueBackground::register(ui.window()),
             history: [None; 4],
-            phase: (false, false, false),
+            phase: (false, false, false, false, false),
             motion: None,
             resting_since: None,
         })
@@ -101,8 +101,10 @@ impl FrameDamage {
     pub fn begin_frame(&mut self, ui: &Launcher) {
         let phase = (
             ui.get_settings_opaque(),
-            ui.get_launching(),
+            ui.get_launching() || ui.get_closing(),
             ui.get_opened() > 0.,
+            ui.get_menu_cached(),
+            ui.get_page_progress() < 1.,
         );
         if phase != self.phase {
             self.phase = phase;
@@ -193,10 +195,10 @@ impl FrameDamage {
             (Layer::Panel(base), Layer::Panel(prev)) if base == prev => {
                 let u = (w as f32 / 16.).min(h as f32 / 9.);
                 [
-                    w - (4.6 * u).ceil() as i32 - 2,
+                    w - (5.6 * u).ceil() as i32 - 2,
                     0,
                     w,
-                    (5.8 * u).ceil() as i32 + 2,
+                    (6.4 * u).ceil() as i32 + 2,
                 ]
             }
             (Layer::Grid(base, bounds), Layer::Grid(prev, old)) if base == prev => {

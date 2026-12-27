@@ -9,19 +9,20 @@ export component AppMenu inherits Rectangle {
     in property <bool> rtl;
     in property <string> restore-label;
     in property <string> empty-label;
+    in property <bool> light: false;
     callback choose(int);
     callback close();
 
-    background: #080a10a6;
+    background: root.light ? #0b0d1448 : #080a10a6;
     TouchArea { clicked => {root.close();} }
     sheet := Rectangle {
         width: root.u * (root.restoring ? 6.2 : 4.65);
         height: root.u * (1.13 + max(1,min(6,root.entries.length)) * 0.68);
         x: (root.width - self.width)/2;
         y: (root.height - self.height)/2;
-        background: root.tint.mix(#1f2430,0.65);
+        background: root.light ? #ecebf3f2 : root.tint.mix(#1f2430,0.65);
         border-width: max(1px,root.u*0.009);
-        border-color: #ffffff38;
+        border-color: root.light ? #ffffffaa : #ffffff38;
         border-radius: root.u*0.32;
         TouchArea {}
         Text {
@@ -30,7 +31,7 @@ export component AppMenu inherits Rectangle {
             width:parent.width - self.x*2;
             height:root.u*0.66;
             text: root.heading;
-            color: #fffffff0;
+            color: root.light ? #18181f : #fffffff0;
             font-size:root.u*0.27;
             font-weight:600;
             overflow:elide;
@@ -41,7 +42,7 @@ export component AppMenu inherits Rectangle {
             text:root.empty-label;
             x:root.u*0.29;
             y:root.u*0.83;
-            color:#ffffffbb;
+            color: root.light ? #4e4d58 : #ffffffbb;
             font-size:root.u*0.24;
         }
         // Keep only six rows alive, even for a long list.
@@ -53,12 +54,12 @@ export component AppMenu inherits Rectangle {
             width:sheet.width - self.x*2;
             height:root.u*0.61;
             border-radius:root.u*0.17;
-            background: current ? #fafbff : #ffffff0f;
+            background: current ? #ffffff : (root.light ? #00000010 : #ffffff0f);
             Text {
                 x: root.rtl && parent.current && root.restoring ? root.u*1.51 : root.u*0.16;
                 width:parent.width - root.u*0.32 - (parent.current && root.restoring ? root.u*1.35 : 0px);
                 text:root.entries[parent.position];
-                color:parent.current ? #151821 : #fffe;
+                color:parent.current ? #151821 : (root.light ? #1d1d24 : #fffe);
                 font-size:root.u*0.245;
                 font-weight:500;
                 overflow:elide;

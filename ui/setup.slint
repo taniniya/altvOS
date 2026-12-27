@@ -110,7 +110,7 @@ export component SetupScreen inherits Rectangle {
     in property <[string]> languages;
     in property <int> language;
     property <length> u:min(self.width/16,self.height/9);
-    Image { width:root.width; height:root.height; source:@image-url("setup-mountains.png"); image-fit:cover; }
+    Image { width:root.width; height:root.height; source:@image-url("setup-mountains-720.png"); image-fit:cover; }
     if root.page==11: Greeting { width:root.width; height:root.height; u:root.u; active:root.active; ok-hint:root.ok-hint; }
     if root.page==0: Rectangle {
         width:root.u*6.2; height:root.u*7.467;

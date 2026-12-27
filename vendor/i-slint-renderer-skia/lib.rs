@@ -68,7 +68,10 @@ use itemrenderer::to_skia_rect;
 pub use skia_safe;
 #[cfg(target_os = "android")]
 pub use cached_image::{borrowed_rgb565, RasterBuffer};
-pub use cached_image::{brush_stack, blurred_icon, into_raster_image, static_art, static_mask, static_rgba, with_raster_rgba};
+pub use cached_image::{
+    brush_stack, blurred_icon, composite_banner, into_raster_image, static_art, static_mask,
+    static_rgba, with_raster_rgb565, with_raster_rgba,
+};
 
 cfg_if::cfg_if! {
     if #[cfg(skia_backend_vulkan)] {
@@ -193,6 +196,7 @@ pub struct SkiaRenderer {
 #[cfg(target_os = "android")]
 pub struct OpaqueBackground {
     adapter: Weak<dyn WindowAdapter>,
+    opaque: bool,
     clip: Cell<Option<[i32; 4]>>,
     trim: Cell<bool>,
 }
@@ -205,8 +209,18 @@ thread_local! {
 #[cfg(target_os = "android")]
 impl OpaqueBackground {
     pub fn register(window: &Window) -> Rc<Self> {
+        Self::register_inner(window, true)
+    }
+
+    /// Register scratch trimming on GLES 2 while keeping Skia's window clear.
+    pub fn register_scratch(window: &Window) -> Rc<Self> {
+        Self::register_inner(window, false)
+    }
+
+    fn register_inner(window: &Window, opaque: bool) -> Rc<Self> {
         let handle = Rc::new(Self {
             adapter: Rc::downgrade(&WindowInner::from_pub(window).window_adapter()),
+            opaque,
             clip: Cell::new(None),
             trim: Cell::new(false),
         });
@@ -226,6 +240,7 @@ impl OpaqueBackground {
 
 impl SkiaRenderer {
     pub fn trim_idle(&self) {
+        self.layer_cache.clear_all();
         #[cfg(target_os = "android")]
         font_cache::FONT_CACHE.with_borrow_mut(|cache| cache.release_manager());
         if let Some(surface) = self.surface.borrow().as_ref() {
@@ -754,6 +769,8 @@ impl SkiaRenderer {
         );
 
         let mut dirty_region = None;
+        #[cfg(target_os = "android")]
+        let trim_after;
 
         {
             let mut item_renderer: &mut dyn ItemRenderer = &mut skia_item_renderer;
@@ -821,7 +838,7 @@ impl SkiaRenderer {
                 surface.is_some() && bg.adapter.ptr_eq(&Rc::downgrade(&window_adapter))
             });
             #[cfg(target_os = "android")]
-            let clear = native.is_none();
+            let clear = native.as_ref().is_none_or(|bg| !bg.opaque);
             #[cfg(not(target_os = "android"))]
             let clear = true;
             if clear && let Some(window_item_rc) = window_inner.window_item_rc() {
@@ -858,14 +875,16 @@ impl SkiaRenderer {
             }
 
             #[cfg(target_os = "android")]
-            if native.as_ref().is_some_and(|bg| bg.trim.replace(false))
-                && let Some(ctx) = gr_context.as_mut()
             {
+                trim_after = native.as_ref().is_some_and(|bg| bg.trim.replace(false));
+            }
+            #[cfg(target_os = "android")]
+            if trim_after && let Some(ctx) = gr_context.as_mut() {
                 // Skia owns this context. Never clear a live layer or a borrowed
                 // GL texture. Reuse driver pages before allocating the next layer.
                 ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
                 let limit = ctx.resource_cache_limit();
-                ctx.set_resource_cache_limit(limit.min(8 * 1024 * 1024));
+                ctx.set_resource_cache_limit(limit.min(4 * 1024 * 1024));
                 ctx.set_resource_cache_limit(limit);
             }
 
@@ -912,6 +931,18 @@ impl SkiaRenderer {
 
         if let Some(ctx) = gr_context.as_mut() {
             ctx.flush(None);
+            // Also evict layers that were just released during this frame's pass
+            // (e.g. a 7.91 MiB 1080p Preferences cache when hold-menu-cache ends).
+            #[cfg(target_os = "android")]
+            if trim_after {
+                ctx.purge_unlocked_resources(
+                    skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly,
+                );
+                let limit = ctx.resource_cache_limit();
+                ctx.set_resource_cache_limit(limit.min(4 * 1024 * 1024));
+                ctx.set_resource_cache_limit(limit);
+                ctx.flush_and_submit();
+            }
         }
 
         dirty_region

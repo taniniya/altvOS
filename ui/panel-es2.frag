@@ -1,55 +1,59 @@
 #version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying mediump vec2 uv;
 uniform sampler2D field;
-uniform vec4 rect;
-uniform vec4 light; // focus centre, slide offset, shape (0 veil, 1 capsule, 2 power)
-const vec2 extent = vec2(5.6,6.4);
-
-vec4 veil(vec2 pos, vec2 point) {
-    float fade = smoothstep(0.,1.62,pos.x)*(1.-smoothstep(4.86,6.38,pos.y));
-    vec3 ambient = texture2D(field,point/extent,4.6).rgb;
-    return vec4(ambient*0.48+vec3(.012,.017,.024),fade*0.88);
-}
+uniform sampler2D blur;
+uniform vec4 rect;     // (x, y, w, h) in launcher units within the 5.6 x 6.4 crop
+uniform vec4 material; // (mode: 1 button, 2 power, 4 tab, 5 list; focus; light_x; light_y)
+const vec2 extent = vec2(5.6, 6.4);
 
 void main() {
-    vec2 pos = rect.xy+uv*rect.zw;
-    vec2 point = pos+vec2(light.z,0.);
-    if (light.w<0.5) {
-        gl_FragColor = veil(pos,point);
-        return;
-    }
-    vec2 halfSize = rect.zw*0.5;
-    float radius = halfSize.y*(light.w>1.5 ? 0.60 : 1.0);
-    vec2 local = (uv-0.5)*rect.zw;
-    vec2 q = abs(local)-halfSize+radius;
-    vec2 v = max(q,0.);
+    vec2 pos = rect.xy + uv * rect.zw;
+    bool power = material.x > 1.5 && material.x < 2.5;
+    bool tab = material.x > 3.5 && material.x < 4.5;
+    vec2 halfSize = rect.zw * 0.5;
+    float radius = halfSize.y * (power ? 0.60 : 1.0);
+    vec2 local = (uv - 0.5) * rect.zw;
+    vec2 q = abs(local) - (halfSize - radius);
+    vec2 v = max(q, 0.0);
     float dist = length(v);
-    vec2 normal = dist>0.0001 ? v/dist : step(q.yx,q.xy);
-    if (light.w>1.5 && dist>0.001) {
-        vec2 g = pow(v/radius,vec2(1.45));
-        dist = radius*pow(dot(g,v/radius),1./2.45);
-        normal = g/max(length(g),0.0001);
+    vec2 normal = dist > 0.0001 ? v / dist : step(q.yx, q.xy);
+    if (power && dist > 0.001) {
+        vec2 g = pow(v / radius, vec2(1.45));
+        dist = radius * pow(dot(g, v / radius), 1.0 / 2.45);
+        normal = g / max(length(g), 0.0001);
     }
     normal *= sign(local);
-    float d = radius-dist-min(max(q.x,q.y),0.);
-    // A unit is 100 texels. Blend a 1.5 texel edge into the underlying veil.
-    const float aa = .0075;
-    if (d < -aa) discard;
-    float bevel = 1.-smoothstep(0.,min(.125,rect.w*.17),d);
-    vec2 bent = point-local*.044-normal*bevel*.102;
-    vec3 transmitted = texture2D(field,bent/extent,2.4-2.2*bevel).rgb;
-    // Keep detail near the edge and reserve contrast for white labels.
-    float luma = dot(transmitted,vec3(.213,.715,.072));
-    vec3 c = mix(vec3(luma),transmitted,.92)*(.80-.40*smoothstep(.15,.83,luma));
-    c += vec3(.105,.116,.13)+.026*(.5-uv.y);
-    vec2 incident = normalize(vec2(-.54,-.84)+.105*(light.xy-pos));
-    float facing = dot(normal,incident);
-    float shine = facing*facing;
-    shine *= shine;
-    float rim = 1.-smoothstep(.002,.021,d);
-    c += bevel*(.033+.056*facing)+rim*(.10+.32*shine)*(.80+.2*facing);
-    vec4 glass = vec4(clamp(c,0.,1.),1.);
-    if (d<aa) glass = mix(veil(pos,point),glass,smoothstep(-aa,aa,d));
-    gl_FragColor = glass;
+    float d = radius - dist - min(max(q.x, q.y), 0.0);
+    const float aa = 0.0085;
+    float coverage = smoothstep(-aa * 0.65, aa * 0.65, d);
+    if (coverage <= 0.0) discard;
+
+    float distanceRatio = max(d, 0.0) / rect.w;
+    float slope = clamp(1.0 - distanceRatio / 0.145, 0.0, 1.0);
+    float bend = slope * slope;
+    vec2 p = pos - normal * rect.w * (0.183 * bend);
+    vec2 pUv = clamp(p / extent, vec2(0.0), vec2(1.0));
+    vec3 soft = texture2D(blur, pUv).rgb * (1.0 / 0.92);
+    vec3 crisp = texture2D(field, pUv, 0.45 * (1.0 - slope)).rgb;
+    vec3 transmitted = mix(soft, crisp, slope * (tab ? 0.80 : 0.46));
+
+    // Unified tvOS 27 Liquid Glass body over the blurred backdrop.
+    vec3 glass = transmitted * 0.88 + vec3(0.036, 0.042, 0.049);
+    if (slope > 0.0) {
+        float dx = (material.z - pos.x) / extent.x;
+        float focusGlow = exp2(-86.0 * dx * dx) * material.y;
+        vec2 inward = -normal;
+        vec2 lightDir = normalize(vec2(dx + 0.34, 0.52 + 0.18 * (rect.y / 9.0)));
+        float facing = dot(inward, lightDir);
+        float spec = facing * facing;
+        float rim = 1.0 - smoothstep(0.002, 0.015, distanceRatio);
+        glass += bend * (0.046 + 0.040 * facing + 0.062 * focusGlow);
+        glass += rim * (0.16 + 0.30 * spec * spec + 0.18 * focusGlow) * (0.80 + 0.20 * facing);
+    }
+    gl_FragColor = vec4(clamp(glass, 0.0, 1.0), coverage * (0.76 + 0.24 * slope));
 }

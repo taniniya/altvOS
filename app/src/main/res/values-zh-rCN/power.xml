@@ -1,4 +1,4 @@
 <resources>
     <string name="power_label">altvOS · 电源菜单</string>
-    <string name="power_description">仅在 altvOS 中按下“关机”时打开系统电源菜单。该服务不会读取屏幕内容，也不会跟踪操作。</string>
+    <string name="power_description">在 altvOS 中按下“关机”时打开系统电源菜单；若在设置中开启，还会接管主页键从系统桌面返回 altvOS。该服务不会读取屏幕内容。</string>
 </resources>

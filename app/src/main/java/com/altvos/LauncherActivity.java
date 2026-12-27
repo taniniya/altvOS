@@ -57,6 +57,8 @@ public final class LauncherActivity extends NativeActivity {
         if (page.equals("interval")) return Language.t("settings.screen_off");
         if (page.equals("language")) return Language.t("settings.language");
         if (page.equals("usericon")) return Language.t("settings.user_icon");
+        if (page.equals("wall")) return Language.t("settings.screensaver_wall");
+        if (page.equals("updates")) return Language.t("settings.updates");
         String key = "settings." + page;
         String title = Language.t(key);
         return title.equals(key) ? Language.t("settings") : title;
@@ -113,6 +115,7 @@ public final class LauncherActivity extends NativeActivity {
     }
     public boolean settingsApply(String action, int direction) { return action.startsWith("q:") ? quick.apply(action.substring(2)) : settings().apply(action, direction); }
     public int settingsFlags() { return settings().flags(); }
+    public String settingsCaption(String page) { return settings().caption(page); }
 
     private android.media.AudioTrack clickTrack;
     private long lastClickAt;

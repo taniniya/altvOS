@@ -12,6 +12,7 @@ uniform vec3 lower;
 uniform vec4 crop;
 uniform vec4 layer; // expansion, wall brightness (-1 for gradient), dimming, aspect
 uniform vec4 panel; // aspect ratio, glint, dimming, vertical position
+uniform vec3 dimColor;
 
 // Sample the scene at the refracted point, without an intermediate blur pass.
 vec3 scene(vec2 p) {
@@ -24,7 +25,7 @@ vec3 scene(vec2 p) {
         rgb = mix(tint.rgb, lower, clamp(dot(axis,p)/(axis.x+axis.y),0.0,1.0));
     }
     if (tint.a > 0.0) rgb = mix(rgb, texture2D(artwork, coord).rgb, tint.a);
-    return mix(rgb, vec3(16.,14.,18.)/255., layer.z*(187./255.));
+    return mix(rgb, dimColor, layer.z*(187./255.));
 }
 
 void main() {

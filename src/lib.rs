@@ -50,3 +50,5 @@ pub unsafe extern "C" fn strtof_l(
 pub unsafe extern "C" fn mallopt(_option: core::ffi::c_int, _value: core::ffi::c_int) -> core::ffi::c_int {
     0
 }
+#[cfg(any(target_os = "android", test))]
+mod transition;

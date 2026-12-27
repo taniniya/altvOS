@@ -45,6 +45,7 @@ impl State {
         };
         let declined = status >= 100;
         if index == 0 {
+            fonts::ensure_language_picker(&self.android.language_code());
             ui.set_setup_title(self.android.text("language.title").into());
             ui.set_setup_body(self.android.text("language.body").into());
             ui.set_setup_button(self.android.text("language.continue").into());

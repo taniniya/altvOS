@@ -11,6 +11,7 @@ struct Page {
 #[derive(Default)]
 pub(super) struct Settings {
     stack: Vec<Page>,
+    pub(super) from_tile: bool,
 }
 
 impl Android {
@@ -47,6 +48,23 @@ impl Android {
         })
     }
 
+    pub(super) fn settings_caption(&self, page: &str) -> String {
+        self.call(|env, activity| {
+            let page = env.new_string(page)?;
+            let value = JString::from(
+                env.call_method(
+                    activity,
+                    "settingsCaption",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&page)],
+                )?
+                .l()?,
+            );
+            Ok(env.get_string(&value)?.into())
+        })
+        .unwrap_or_default()
+    }
+
     pub(super) fn preferences(&self, ui: &Launcher) {
         let flags = self
             .call(|env, a| env.call_method(a, "settingsFlags", "()I", &[])?.i())
@@ -56,12 +74,22 @@ impl Android {
         ui.set_check_wall(true);
         ui.window().request_redraw();
         ui.set_enable_shelf(flags & 1 != 0);
-        ui.set_lite_mode(flags & 512 != 0);
+        ui.set_lite_mode(flags & 2048 != 0);
         ui.set_touch_remote(flags & 1024 != 0);
         ui.set_enable_glass(flags & 2 != 0);
         ui.set_enable_zoom(flags & 4 != 0);
         ui.set_enable_clock(flags & 8 != 0);
-        ui.set_enable_youtube(flags & 16 != 0);
+        ui.set_light_theme(flags & 512 != 0);
+    }
+
+    pub(super) fn sync_theme(&self, ui: &Launcher) {
+        let flags = self
+            .call(|env, a| env.call_method(a, "settingsFlags", "()I", &[])?.i())
+            .unwrap_or(543);
+        let light = flags & 512 != 0;
+        if ui.get_light_theme() != light {
+            ui.set_light_theme(light);
+        }
     }
 }
 
@@ -85,23 +113,19 @@ impl State {
     }
 
     pub(super) fn refresh_quick(&self, ui: &Launcher) {
-        if ui.get_quick() < 0 {
-            return;
+        let id = ui.get_quick();
+        if id >= 0 {
+            self.refresh_quick_for(ui, id);
         }
-        let prefix = if ui.get_optics_ready() {
-            "panel"
-        } else {
-            "quick"
-        };
+    }
+
+    pub(super) fn refresh_quick_for(&self, ui: &Launcher, id: i32) {
         let rows = self
             .android
-            .settings_rows(&format!("{prefix}{}", ui.get_quick()))
+            .settings_rows(&format!("panel{id}"))
             .unwrap_or_default();
         let previous = ui.get_quick_rows();
-        if ui.get_optics_ready()
-            && previous.row_count() == rows.len()
-            && previous.iter().eq(rows.iter().cloned())
-        {
+        if previous.row_count() == rows.len() && previous.iter().eq(rows.iter().cloned()) {
             ui.set_quick_index(
                 ui.get_quick_index()
                     .clamp(0, rows.len().saturating_sub(1) as i32),
@@ -143,42 +167,93 @@ impl State {
         }
     }
 
-    pub(super) fn open_settings(&mut self, ui: &Launcher) {
+    pub(super) fn open_settings(&mut self, ui: &Launcher, from_tile: bool) {
         ui.set_panel(-1);
         ui.set_prepare_menu(false);
-        if ui.get_menu_primed() {
-            ui.set_menu_warmup(2);
-        }
+        ui.set_closing(false);
+        self.settings.from_tile = from_tile;
         self.settings.stack = vec![Page {
             id: "root".into(),
             title: self.android.settings_title("root"),
             selected: 0,
         }];
         self.show_page(ui, 0);
+        if !ui.get_settings_title().is_empty() {
+            ui.set_settings_shown(true);
+        }
+    }
+
+    pub(super) fn finish_settings_close(&mut self, ui: &Launcher) {
+        self.settings.from_tile = false;
+        ui.set_settings_shown(false);
+        ui.set_settings_title("".into());
+        ui.set_settings_rows(ModelRc::default());
+        ui.set_prepare_menu(false);
+        self.prepare_shelf(ui);
+        self.sync_focus_inner(ui, true);
     }
 
     pub(super) fn show_page(&self, ui: &Launcher, selected: i32) {
         let Some(page) = self.settings.stack.last() else {
             return;
         };
+        if page.id == "language" {
+            fonts::ensure_language_picker(&self.android.language_code());
+        }
         match self.android.settings_rows(&page.id) {
             Ok(rows) if !rows.is_empty() => {
+                let first_focusable = rows
+                    .iter()
+                    .position(|row| row.action != "header")
+                    .unwrap_or(0) as i32;
                 let last = rows.len() as i32 - 1;
                 if !ui.get_settings_title().is_empty() && ui.get_section() != page.id.as_str() {
                     // New pages request their initial selection, Back restores a saved index.
                     ui.invoke_begin_page_change(selected >= 0);
                 }
                 ui.set_settings_title(page.title.as_str().into());
+                ui.set_settings_caption(self.android.settings_caption(&page.id).into());
                 ui.set_section(page.id.as_str().into());
-                let selected = if selected < 0 && (page.id == "interval" || page.id == "language") {
-                    rows.iter().position(|row| row.value == "✓").unwrap_or(0) as i32
+                let mut target = if selected < 0 && (page.id == "interval" || page.id == "language") {
+                    rows.iter().position(|row| row.value == "✓").unwrap_or(first_focusable as usize) as i32
+                } else if selected < 0 {
+                    first_focusable
                 } else {
-                    selected
+                    selected.clamp(0, last)
                 };
+                if rows.get(target as usize).is_some_and(|row| row.action == "header") {
+                    target = rows
+                        .iter()
+                        .enumerate()
+                        .skip(target as usize)
+                        .find(|(_, row)| row.action != "header")
+                        .map_or(first_focusable, |(i, _)| i as i32);
+                }
                 ui.set_settings_rows(ModelRc::new(VecModel::from(rows)));
-                ui.set_setting_index(selected.clamp(0, last));
+                ui.set_setting_index(target);
             }
             _ => ui.set_message(self.android.text("error.settings").into()),
+        }
+    }
+
+    pub(super) fn move_setting(&self, ui: &Launcher, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        let rows = ui.get_settings_rows();
+        let count = rows.row_count() as i32;
+        if count <= 0 {
+            return;
+        }
+        let step = if delta > 0 { 1 } else { -1 };
+        let mut next = ui.get_setting_index() + step;
+        while next >= 0 && next < count {
+            if rows.row_data(next as usize).is_some_and(|r| r.action != "header") {
+                ui.set_setting_index(next);
+                ui.set_setting_focus_early(true);
+                return;
+            }
+            next += step;
         }
     }
 
@@ -188,33 +263,44 @@ impl State {
             self.settings.stack.pop();
             if let Some(page) = self.settings.stack.last() {
                 self.show_page(ui, page.selected);
+            } else if ui.get_launching() {
+                self.finish_settings_close(ui);
+            } else if self.settings.from_tile
+                && matches!(
+                    self.focus,
+                    Focus::App(i) if self.apps.get(i).is_some_and(|a| a.package == PACKAGE)
+                )
+            {
+                ui.set_settings_shown(false);
+                ui.set_transition_progress(1.0);
+                ui.set_preparing_transition(true);
+                ui.set_captured(false);
+                ui.set_closing(true);
             } else {
-                ui.set_settings_title("".into());
-                ui.set_settings_rows(ModelRc::default());
-                ui.set_prepare_menu(false);
-                self.prepare_shelf(ui);
-                self.sync_focus_inner(ui, true);
+                ui.set_settings_shown(false);
             }
             return;
         }
         let Some(row) = ui.get_settings_rows().row_data(index as usize) else {
             return;
         };
-        // A horizontal gesture can adjust a control or navigate, never confirm an action.
+        if row.action.is_empty() || row.action == "header" {
+            return;
+        }
+        // Like tvOS Siri Remote, Left/Right only adjust inline value controls
+        // and never pop pages or close Settings (Back always handles going back).
         let adjustable = matches!(
             row.action.as_str(),
-            "volume" | "wall:category" | "wall:interval" | "wall:dim" | "wall:source"
+            "volume" | "theme" | "wall:category" | "wall:interval" | "wall:dim" | "wall:source"
         );
         if direction != 0 && !adjustable {
-            if direction < 0 {
-                return self.setting(ui, -1, 0);
-            }
-            if !row.action.starts_with("page:") {
-                return;
-            }
+            return;
         }
         if row.action == "setup" {
             self.settings.stack.clear();
+            self.settings.from_tile = false;
+            ui.set_closing(false);
+            ui.set_settings_shown(false);
             ui.set_settings_title("".into());
             ui.set_settings_rows(ModelRc::default());
             self.setup(ui, 3);
@@ -246,7 +332,8 @@ impl State {
                 ui.set_message(self.android.text("error.unavailable").into());
             } else if row.action.starts_with("timeout:") && ui.get_section() == "interval" {
                 self.setting(ui, -1, 0);
-            } else if row.action.starts_with("toggle:")
+            } else if row.action == "theme"
+                || row.action.starts_with("toggle:")
                 || row.action.starts_with("wall:")
                 || row.action.starts_with("timeout:")
                 || row.action.starts_with("language:")

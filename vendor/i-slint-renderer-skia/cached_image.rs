@@ -163,6 +163,21 @@ impl RasterBuffer {
         Some(Self(bitmap))
     }
 
+    pub fn rgb565(width: u32, height: u32) -> Option<Self> {
+        use skia_safe::{AlphaType, ColorType, ImageInfo};
+        let info = ImageInfo::new(
+            (width.try_into().ok()?, height.try_into().ok()?),
+            ColorType::RGB565,
+            AlphaType::Opaque,
+            None,
+        );
+        let mut bitmap = skia_safe::Bitmap::new();
+        if width == 0 || height == 0 || !bitmap.try_alloc_pixels_info(&info, None) {
+            return None;
+        }
+        Some(Self(bitmap))
+    }
+
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         self.0.peek_pixels().unwrap().bytes_mut().unwrap()
     }
@@ -194,7 +209,47 @@ pub fn into_raster_image(image: Image) -> Image {
     image
 }
 
-/// Blur a small launcher asset once at its native resolution. Leave a transparent
+/// Composite a banner icon onto an opaque card surface at native icon
+/// resolution (270x162). Filling the masked G2 corners with the banner's own
+/// edge colour lets the expanding rounded card clip cleanly at every scale
+/// without dark corner triangles or per-frame FBOs.
+pub fn composite_banner(icon: &Image, _mask: &Image, color: i_slint_core::Color) -> Option<Image> {
+    let icon_inner: &ImageInner = icon.into();
+    let ImageInner::BackendStorage(icon_storage) = icon_inner else { return None };
+    let icon_obj = vtable::VRc::borrow(icon_storage);
+    let source = &icon_obj.downcast::<SkiaCachedImage>()?.image;
+    let (w, h) = (source.width(), source.height());
+    if w <= h || w <= 0 || h <= 0 {
+        return None;
+    }
+
+    // Sample a pixel just inside the straight top edge (guaranteed opaque in
+    // banner.mask) so white/dark banners keep their true corner fill colour.
+    let fill = source
+        .peek_pixels()
+        .and_then(|pm| {
+            let px = pm.get_color((w / 2, (h / 16).clamp(1, h - 1)));
+            (px.a() > 200).then_some(skia_safe::Color::from_rgb(px.r(), px.g(), px.b()))
+        })
+        .unwrap_or_else(|| skia_safe::Color::from_rgb(color.red(), color.green(), color.blue()));
+
+    let info = skia_safe::ImageInfo::new(
+        (w, h),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Opaque,
+        None,
+    );
+    let mut surface = skia_safe::surfaces::raster(&info, None, None)?;
+    let canvas = surface.canvas();
+    canvas.clear(fill);
+    canvas.draw_image(source, (0., 0.), None);
+    let image = surface.image_snapshot();
+    Some(ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
+        SkiaCachedImage { image, cache_key: ImageCacheKey::Invalid },
+    ))).into())
+}
+
+/// Blur a small launcher asset once at half resolution. Leave a transparent
 /// margin of one sixth on each side so the softened edges are not clipped.
 pub fn blurred_icon(icon: &Image) -> Option<Image> {
     let inner: &ImageInner = icon.into();
@@ -202,11 +257,22 @@ pub fn blurred_icon(icon: &Image) -> Option<Image> {
     let object = vtable::VRc::borrow(storage);
     let source = &object.downcast::<SkiaCachedImage>()?.image;
     let (w, h) = (source.width(), source.height());
-    let mut surface = skia_safe::surfaces::raster_n32_premul((w + w / 3, h + h / 3))?;
-    let sigma = h as f32 * 0.05;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (dw, dh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut surface = skia_safe::surfaces::raster_n32_premul(((dw + dw / 3).max(1), (dh + dh / 3).max(1)))?;
+    let sigma = dh as f32 * 0.05;
     let mut paint = skia_safe::Paint::default();
     paint.set_image_filter(skia_safe::image_filters::blur((sigma, sigma), None, None, None)?);
-    surface.canvas().draw_image(source, (w as f32 / 6., h as f32 / 6.), Some(&paint));
+    let dst = skia_safe::Rect::from_xywh(dw as f32 / 6., dh as f32 / 6., dw as f32, dh as f32);
+    surface.canvas().draw_image_rect_with_sampling_options(
+        source,
+        None,
+        dst,
+        skia_safe::FilterMode::Linear,
+        &paint,
+    );
     let image = surface.image_snapshot();
     Some(ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(
         SkiaCachedImage { image, cache_key: ImageCacheKey::Invalid },
@@ -227,6 +293,23 @@ pub fn with_raster_rgba<T>(
     if pixels.color_type() != skia_safe::ColorType::RGBA8888
         || pixels.alpha_type() != skia_safe::AlphaType::Premul
         || pixels.row_bytes() != raster.width() as usize * 4
+    {
+        return None;
+    }
+    Some(read(raster.width(), raster.height(), pixels.bytes()?))
+}
+
+pub fn with_raster_rgb565<T>(
+    image: &Image,
+    read: impl FnOnce(i32, i32, &[u8]) -> T,
+) -> Option<T> {
+    let inner: &ImageInner = image.into();
+    let ImageInner::BackendStorage(storage) = inner else { return None };
+    let object = vtable::VRc::borrow(storage);
+    let raster = &object.downcast::<SkiaCachedImage>()?.image;
+    let pixels = raster.peek_pixels()?;
+    if pixels.color_type() != skia_safe::ColorType::RGB565
+        || pixels.row_bytes() != raster.width() as usize * 2
     {
         return None;
     }

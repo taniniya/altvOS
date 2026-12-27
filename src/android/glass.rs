@@ -104,18 +104,35 @@ struct BasicWall {
     dock_failed: bool,
     panel: Option<es2::Panel>,
     panel_failed: bool,
+    scratch: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
+    phase: (bool, bool, bool, bool, bool),
     gl: Context,
     texture: Option<glow::Texture>,
     prev_texture: Option<glow::Texture>,
+    soft_texture: Option<glow::Texture>,
     revision: i32,
     size: [u32; 2],
 }
 
 impl BasicWall {
+    fn begin_frame(&mut self, ui: &Launcher) {
+        let phase = (
+            ui.get_settings_opaque(),
+            ui.get_launching() || ui.get_closing(),
+            ui.get_opened() > 0.,
+            ui.get_menu_cached(),
+            ui.get_page_progress() < 1.,
+        );
+        if phase != self.phase {
+            self.phase = phase;
+            self.scratch.release_scratch();
+        }
+    }
     fn release_panel(&mut self, ui: &Launcher) {
         if let Some(panel) = self.panel.take() {
             ui.set_es2_panel_ready(false);
             ui.set_panel_glass(Image::default());
+            ui.set_panel_backdrop(Image::default());
             panel.release(&self.gl);
         }
     }
@@ -129,7 +146,10 @@ impl BasicWall {
             self.release_panel(ui);
             return;
         }
-        if self.panel_failed || (ui.get_opened() == 0. && ui.get_quick() < 0) {
+        if self.panel_failed {
+            return;
+        }
+        if ui.get_opened() == 0. && ui.get_quick() < 0 {
             return;
         }
         let result = self
@@ -190,6 +210,10 @@ impl BasicWall {
             unsafe { self.gl.delete_texture(texture) };
         }
         ui.set_wall_fade(1.);
+        if let Some(soft) = self.soft_texture.take() {
+            ui.set_basic_soft_wall(Image::default());
+            unsafe { self.gl.delete_texture(soft) };
+        }
         self.revision = -1;
         ui.set_loading_wall(false);
     }
@@ -216,8 +240,12 @@ impl BasicWall {
         if self.prev_texture.is_none() {
             self.prev_texture = unsafe { self.gl.create_texture().ok() };
         }
+        if self.soft_texture.is_none() {
+            self.soft_texture = unsafe { self.gl.create_texture().ok() };
+        }
         // Upload into the spare texture so the visible one can crossfade.
         let Some(tex) = self.prev_texture else { return };
+        let soft_id = self.soft_texture.map_or(0, |t| t.0.get() as i32);
         let status = wallpaper_frame(
             android,
             ui,
@@ -225,7 +253,7 @@ impl BasicWall {
             target[0] as i32,
             target[1] as i32,
             tex,
-            0,
+            soft_id,
         );
         if status > 0 && status != self.revision {
             let first = self.revision < 0;
@@ -242,6 +270,11 @@ impl BasicWall {
                 i_slint_renderer_skia::borrowed_rgb565(tex.0, target.into())
             });
             std::mem::swap(&mut self.texture, &mut self.prev_texture);
+            if let Some(soft) = self.soft_texture {
+                ui.set_basic_soft_wall(unsafe {
+                    i_slint_renderer_skia::borrowed_rgb565(soft.0, [64, 36].into())
+                });
+            }
             ui.window().request_redraw();
         }
     }
@@ -272,7 +305,6 @@ impl Resume {
             for texture in images {
                 unsafe { surface.gl.delete_texture(texture) };
             }
-            super::release_wallpaper();
         }
         if let Some(texture) = surface.wall_prev.take() {
             unsafe { surface.gl.delete_texture(texture) };
@@ -298,11 +330,13 @@ pub(super) fn install(
 
     let mut prepare = false;
     let mut menu_prime_pending = true;
+    let mut transition = crate::transition::Transition::default();
     let mut basic = None;
     let result = ui.window().set_rendering_notifier(move |state, api| {
         let Some(ui) = weak.upgrade() else { return };
         if matches!(state, RenderingState::AfterRendering) {
-            if resume.pending.replace(false) {
+            if resume.pending.get() && !ui.get_closing() {
+                resume.pending.set(false);
                 let weak = ui.as_weak();
                 let state = state_ref.clone();
                 slint::Timer::single_shot(std::time::Duration::ZERO, move || {
@@ -311,6 +345,7 @@ pub(super) fn install(
                     {
                         let mut state = state.borrow_mut();
                         if state.visible {
+                            state.relocalize(&ui);
                             state.refresh(&ui);
                         }
                     }
@@ -340,6 +375,7 @@ pub(super) fn install(
                 && ui.get_entrance() >= 1.
                 && ui.get_active()
                 && !ui.get_launching()
+                && !ui.get_closing()
             {
                 menu_prime_pending = false;
                 let weak = ui.as_weak();
@@ -352,23 +388,37 @@ pub(super) fn install(
                     }
                 });
             }
-            // Advance only after painting. Slint dispatches the launch outside
-            // the renderer and catches up in bounded steps after a stall.
-            if ui.get_launching() {
-                if ui.get_menu_warmup() < 2
-                    && !ui.get_settings_title().is_empty()
-                    && !ui.get_menu_primed()
-                {
-                    ui.set_menu_warmup(ui.get_menu_warmup() + 1);
-                    ui.window().request_redraw();
+            // Advance transition time strictly after painting each frame so
+            // cache uploads, InitWindow or Binder IPC never compress the curve.
+            let desired = if ui.get_launching() {
+                if ui.get_settings_title().is_empty() {
+                    crate::transition::Mode::OpenApp
+                } else {
+                    crate::transition::Mode::OpenMenu
                 }
-                let progress = ui.get_launch_progress();
-                if progress > ui.get_rendered_progress() {
-                    ui.set_rendered_progress(progress);
-                    if progress < 1.0 {
-                        ui.window().request_redraw();
-                    }
+            } else if ui.get_closing() {
+                if ui.get_settings_title().is_empty() {
+                    crate::transition::Mode::CloseApp
+                } else {
+                    crate::transition::Mode::CloseMenu
                 }
+            } else {
+                crate::transition::Mode::Idle
+            };
+            let step = transition.step(
+                desired,
+                ui.get_captured(),
+                ui.get_menu_primed(),
+                std::time::Instant::now(),
+            );
+            if let Some(preparing) = step.preparing {
+                ui.set_preparing_transition(preparing);
+            }
+            if let Some(progress) = step.progress {
+                ui.set_transition_progress(progress);
+            }
+            if step.redraw {
+                ui.window().request_redraw();
             }
         }
         let GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
@@ -387,9 +437,14 @@ pub(super) fn install(
                         dock_failed: false,
                         panel: None,
                         panel_failed: false,
+                        scratch: i_slint_renderer_skia::OpaqueBackground::register_scratch(
+                            ui.window(),
+                        ),
+                        phase: (false, false, false, false, false),
                         gl,
                         texture: None,
                         prev_texture: None,
+                        soft_texture: None,
                         revision: -1,
                         size: [0; 2],
                     });
@@ -418,6 +473,7 @@ pub(super) fn install(
             }
             RenderingState::BeforeRendering => {
                 if let Some(wall) = &mut basic {
+                    wall.begin_frame(&ui);
                     wall.render(&ui, &android);
                     wall.render_dock(&ui);
                     wall.render_panel(&ui);
@@ -463,6 +519,7 @@ struct Scene {
     frame: u32,
     wall: i32,
     wall_dim: f32,
+    light: bool,
     size: [i32; 2],
     tint_art: [f32; 4],
     lower: [f32; 3],
@@ -475,6 +532,14 @@ struct Scene {
 }
 
 impl Scene {
+    fn dim_color(&self) -> [f32; 3] {
+        if self.light {
+            [212. / 255., 215. / 255., 224. / 255.]
+        } else {
+            [16. / 255., 14. / 255., 18. / 255.]
+        }
+    }
+
     fn current(ui: &Launcher) -> Self {
         let size = ui.window().size();
         let tint = ui.get_tint();
@@ -483,16 +548,17 @@ impl Scene {
             frame: 0,
             wall: 0,
             wall_dim: 0.,
+            light: ui.get_light_theme(),
             size: [size.width as i32, size.height as i32],
             lower: [lower.red(), lower.green(), lower.blue()].map(|v| v as f32 / 255.),
             tint_art: [
                 tint.red() as f32 / 255.,
                 tint.green() as f32 / 255.,
                 tint.blue() as f32 / 255.,
-                ui.get_art(),
+                0.,
             ],
             entrance: ui.get_entrance(),
-            softness: ui.get_softness(),
+            softness: 0.,
             dimming: ui.get_dimming(),
             top: ui.get_dock_top(),
             width: ui.get_dock_width(),
@@ -507,6 +573,7 @@ struct Gradient {
     shader: glow::Program,
     start: glow::UniformLocation,
     end: glow::UniformLocation,
+    dim_color: Option<glow::UniformLocation>,
 }
 
 impl Gradient {
@@ -526,7 +593,12 @@ impl Gradient {
                 gl.get_uniform_location(shader, "first"),
                 gl.get_uniform_location(shader, "last"),
             ) {
-                (Some(start), Some(end)) => Some(Self { shader, start, end }),
+                (Some(start), Some(end)) => Some(Self {
+                    shader,
+                    start,
+                    end,
+                    dim_color: gl.get_uniform_location(shader, "dimColor"),
+                }),
                 _ => {
                     gl.delete_program(shader);
                     None
@@ -541,6 +613,7 @@ impl Gradient {
 struct WallPass {
     shader: glow::Program,
     mix: glow::UniformLocation,
+    dim_color: Option<glow::UniformLocation>,
 }
 
 impl WallPass {
@@ -555,7 +628,11 @@ impl WallPass {
             gl.use_program(Some(shader));
             gl.uniform_1_i32(gl.get_uniform_location(shader, "softArtwork").as_ref(), 1);
             gl.use_program(old);
-            Some(Self { shader, mix })
+            Some(Self {
+                shader,
+                mix,
+                dim_color: gl.get_uniform_location(shader, "dimColor"),
+            })
         }
     }
 }
@@ -572,6 +649,7 @@ struct Glass {
     playing: Option<glow::UniformLocation>,
     transform: Option<glow::UniformLocation>,
     wall_dim: Option<glow::UniformLocation>,
+    dim_color: Option<glow::UniformLocation>,
     gradient: Option<Gradient>,
     artwork: Option<Gradient>,
     wall_pass: Option<WallPass>,
@@ -676,7 +754,54 @@ fn rgba_texture(
     }
 }
 
+fn rgb565_texture(
+    gl: &Context,
+    width: i32,
+    height: i32,
+    data: Option<&[u8]>,
+) -> Result<glow::Texture, String> {
+    unsafe {
+        let texture = gl.create_texture()?;
+        let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+        let align = gl.get_parameter_i32(glow::UNPACK_ALIGNMENT);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 2);
+        for (key, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
+        }
+        let internal = if gl.version().major >= 3 {
+            glow::RGB565 as i32
+        } else {
+            glow::RGB as i32
+        };
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            internal,
+            width,
+            height,
+            0,
+            glow::RGB,
+            glow::UNSIGNED_SHORT_5_6_5,
+            glow::PixelUnpackData::Slice(data),
+        );
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, align);
+        gl.bind_texture(glow::TEXTURE_2D, previous);
+        Ok(texture)
+    }
+}
+
 fn upload(gl: &Context, image: Image) -> Result<glow::Texture, String> {
+    if let Some(result) = i_slint_renderer_skia::with_raster_rgb565(&image, |w, h, rgb565| {
+        rgb565_texture(gl, w, h, Some(rgb565))
+    }) {
+        return result;
+    }
     if let Some(result) =
         i_slint_renderer_skia::with_raster_rgba(&image, |w, h, rgba| texture(gl, w, h, Some(rgba)))
     {
@@ -764,6 +889,7 @@ impl Glass {
                 playing: gl.get_uniform_location(bg, "playing"),
                 transform: gl.get_uniform_location(bg, "transform"),
                 wall_dim: gl.get_uniform_location(bg, "wallDim"),
+                dim_color: gl.get_uniform_location(bg, "dimColor"),
                 gradient: Gradient::new(&gl, false),
                 artwork: Gradient::new(&gl, true),
                 wall_pass: WallPass::new(&gl),
@@ -800,24 +926,29 @@ impl Glass {
         let gl = &self.gl;
         unsafe {
             let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-            let resize = |texture, [w, h]: [i32; 2], levels| {
+            let resize = |texture, [w, h]: [i32; 2], levels, rgb565: bool| {
+                let (internal, format, ty) = if rgb565 {
+                    (glow::RGB565 as i32, glow::RGB, glow::UNSIGNED_SHORT_5_6_5)
+                } else {
+                    (glow::RGBA8 as i32, glow::RGBA, glow::UNSIGNED_BYTE)
+                };
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 for level in 0..if parked { levels } else { 1 } {
                     let [w, h] = if parked { [0, 0] } else { [w, h] };
                     gl.tex_image_2d(
                         glow::TEXTURE_2D,
                         level,
-                        glow::RGBA8 as i32,
+                        internal,
                         w,
                         h,
                         0,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
+                        format,
+                        ty,
                         glow::PixelUnpackData::Slice(None),
                     );
                 }
             };
-            resize(self.output, [WIDTH, HEIGHT], 1);
+            resize(self.output, [WIDTH, HEIGHT], 1, false);
             if let Some(optics) = &self.optics {
                 optics.resize_targets(resize);
             }
@@ -917,12 +1048,6 @@ impl Glass {
         } else {
             ui.set_loading_wall(false);
         }
-        if !custom && scene.tint_art[3] > 0. && self.art.is_none() {
-            let art = texture(gl, 1280, 720, Some(super::WALLPAPER))?;
-            let soft = upload(gl, ui.get_soft_artwork())
-                .inspect_err(|_| unsafe { gl.delete_texture(art) })?;
-            self.art = Some([art, soft]);
-        }
         // An opaque wallpaper masks the animated app tint. Keep it out
         // of the dock and lens cache keys until the crossfade starts.
         if scene.tint_art[3] == 1. {
@@ -1005,6 +1130,8 @@ impl Glass {
                 }
             }
             gl.uniform_1_f32(self.wall_dim.as_ref(), scene.wall_dim);
+            let dim_rgb = scene.dim_color();
+            gl.uniform_3_f32_slice(self.dim_color.as_ref(), &dim_rgb);
             gl.uniform_1_f32(Some(&self.entrance), scene.entrance);
             gl.uniform_3_f32_slice(Some(&self.lower), &scene.lower);
             gl.uniform_4_f32_slice(Some(&self.scene), &scene.tint_art);
@@ -1031,10 +1158,18 @@ impl Glass {
             }
             // The Dock crossfade needs just one artwork sample per screen
             // pixel. Keep video, zoom, softened and dimmed art on the general path.
+            let shade = ui.get_backdrop_dim().clamp(0., 1.);
+            let soft = ui.get_backdrop_soft().clamp(0., 1.);
+            let softness = scene.softness.max(soft);
+            let keep = 1. - shade;
             let plain = scene.tint_art[3] == 0.;
             let pass = if plain {
                 self.gradient.as_ref()
-            } else if scene.softness == 0. && scene.wall_dim == 0. && scene.dimming == 0. {
+            } else if softness == 0.
+                && scene.wall_dim == 0.
+                && scene.dimming == 0.
+                && shade == 0.
+            {
                 self.artwork.as_ref()
             } else {
                 None
@@ -1047,12 +1182,15 @@ impl Glass {
                 let [r, g0, b, amount] = scene.tint_art;
                 gl.uniform_4_f32(
                     Some(&g.start),
-                    r,
-                    g0,
-                    b,
+                    r * keep,
+                    g0 * keep,
+                    b * keep,
                     if plain { scene.dimming } else { amount },
                 );
-                gl.uniform_3_f32_slice(Some(&g.end), &scene.lower);
+                let lower = scene.lower.map(|v| v * keep);
+                gl.uniform_3_f32_slice(Some(&g.end), &lower);
+                let dim_rgb = dim_rgb.map(|v| v * keep);
+                gl.uniform_3_f32_slice(g.dim_color.as_ref(), &dim_rgb);
             }
             if !active
                 && scene.entrance == 1.
@@ -1062,13 +1200,17 @@ impl Glass {
             {
                 gl.use_program(Some(wall.shader));
                 let dim = scene.dimming * (187. / 255.);
-                let gain = (1. - dim) * (1. - scene.wall_dim);
+                let gain = (1. - dim) * (1. - scene.wall_dim) * keep;
                 gl.uniform_3_f32(
                     Some(&wall.mix),
-                    gain * (1. - scene.softness),
-                    gain * scene.softness,
-                    dim / 255.,
+                    gain * (1. - softness),
+                    gain * softness,
+                    dim * keep,
                 );
+                gl.uniform_3_f32_slice(wall.dim_color.as_ref(), &dim_rgb);
+            } else if (shade > 0. || soft > 0.) && pass.is_none() {
+                gl.uniform_1_f32(self.wall_dim.as_ref(), 1. - (1. - scene.wall_dim) * keep);
+                gl.uniform_2_f32(Some(&self.layer), softness, scene.dimming);
             }
             let clip = self
                 .damage

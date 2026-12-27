@@ -22,7 +22,8 @@ final class Wallpapers {
     private final LauncherActivity host;
     private final SharedPreferences prefs;
     private final WallpaperFrame frameCache;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = new ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private int generation = 1, revision, width;
     private boolean loading, importing, advance, closed;
     private volatile boolean paused = true;
@@ -526,14 +527,17 @@ final class Wallpapers {
             try {
                 glBindTexture(GL_TEXTURE_2D, art);
                 GLUtils.texImage2D(GL_TEXTURE_2D, 0, ready, 0);
-                if (soft == 0) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                if (soft != 0) {
+                    glBindTexture(GL_TEXTURE_2D, soft);
+                    GLUtils.texImage2D(GL_TEXTURE_2D, 0, softReady, 0);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                } else {
-                    glBindTexture(GL_TEXTURE_2D, soft);
-                    GLUtils.texImage2D(GL_TEXTURE_2D, 0, softReady, 0);
                 }
                 revision = ++generation;
                 return revision;

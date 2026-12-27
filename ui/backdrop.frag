@@ -16,6 +16,7 @@ uniform float entrance;
 uniform float wallDim;
 uniform vec4 scene; // animated tint and artwork opacity
 uniform vec2 layer; // blur mix, grid dimming
+uniform vec3 dimColor;
 in vec2 uv;
 out vec4 color;
 
@@ -40,7 +41,7 @@ vec3 backgroundAt(vec2 p) {
 #ifdef VIDEO
     if (playing) rgb = texture(movie, (transform*vec4(p.x,1.-p.y,0.,1.)).xy).rgb;
 #endif
-    return mix(rgb, vec3(16.,14.,18.)/255., layer.y * (187./255.));
+    return mix(rgb, dimColor, layer.y * (187./255.));
 }
 
 #include "glass.frag"
@@ -59,7 +60,7 @@ void main() {
         float dist = length(max(q,0.))-.20;
         vec2 t = local/card.zw;
         vec3 art = texture(poster,t).rgb;
-        art = mix(art, vec3(16.,14.,18.)/255., layer.y * (187./255.));
+        art = mix(art, dimColor, layer.y * (187./255.));
         rgb = mix(rgb,art,1.-smoothstep(-.012,.012,dist));
     }
     color = vec4(rgb,1.);

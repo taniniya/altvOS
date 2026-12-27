@@ -19,8 +19,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -37,7 +39,8 @@ final class ProfilePhoto {
     private final AtomicFile cache;
     private final AtomicFile customCache;
     private final AtomicBoolean changed = new AtomicBoolean();
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+    private final ExecutorService worker = new ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
             task -> new Thread(task, "profile-photo"));
     private Future<?> pending;
     private volatile int[] pixels;

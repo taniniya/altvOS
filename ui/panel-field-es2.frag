@@ -7,6 +7,7 @@ uniform sampler2D poster;
 uniform vec4 tint;
 uniform vec3 lower;
 uniform vec4 layer; // expansion, wall brightness (-1 for gradient), dimming, poster
+uniform vec3 dimColor;
 
 void main() {
     // Match the top-right Slint crop and the second Top Shelf card.
@@ -24,5 +25,5 @@ void main() {
         float d = length(max(q,0.0))-0.20;
         rgb = mix(rgb,texture2D(poster,local/size).rgb,1.0-smoothstep(-0.012,0.012,d));
     }
-    gl_FragColor = vec4(mix(rgb,vec3(16.,14.,18.)/255.,layer.z*0.733),1.0);
+    gl_FragColor = vec4(mix(rgb,dimColor,layer.z*0.733),1.0);
 }

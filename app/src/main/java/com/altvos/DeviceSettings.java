@@ -23,6 +23,7 @@ import android.text.format.Formatter;
 import android.view.Display;
 import android.view.InputDevice;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -47,7 +48,7 @@ final class DeviceSettings {
     private final AudioManager audio;
     private final ArrayList<Row> rows = new ArrayList<>();
     private static final String VENDOR = "com.slimbox.tv.settings";
-    private static final String[] FLAGS = {"shelf", "glass", "zoom", "clock", "youtube"};
+    private static final String[] FLAGS = {"shelf", "glass", "zoom", "clock"};
     // {id, alias class suffix, label key}
     private static final String[][] ICONS = {
         {"default", "IconDefault", "icon.default"},
@@ -73,6 +74,7 @@ final class DeviceSettings {
                     PackageManager.DONT_KILL_APP);
         prefs.edit().putString("appIcon", id).apply();
     }
+    private static final String[] THEMES = {"light", "dark", "auto"};
 
     DeviceSettings(LauncherActivity host) {
         this.host = host;
@@ -84,16 +86,54 @@ final class DeviceSettings {
         return prefs.getBoolean("lite", android.os.Build.VERSION.SDK_INT < 26);
     }
 
+    String themeMode() {
+        String mode = prefs.getString("theme", "dark");
+        for (String candidate : THEMES) {
+            if (candidate.equals(mode)) return mode;
+        }
+        return "dark";
+    }
+
+    boolean isLightTheme() {
+        String mode = themeMode();
+        if ("light".equals(mode)) return true;
+        if ("dark".equals(mode)) return false;
+        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        return hour >= 7 && hour < 19;
+    }
+
+    private void cycleTheme(int direction) {
+        String current = themeMode();
+        int idx = 0;
+        for (int i = 0; i < THEMES.length; i++) {
+            if (THEMES[i].equals(current)) { idx = i; break; }
+        }
+        int step = direction < 0 ? -1 : 1;
+        String next = THEMES[(idx + step + THEMES.length) % THEMES.length];
+        prefs.edit().putString("theme", next).apply();
+    }
+
     int flags() {
         int bits = 0;
         for (int i = 0; i < FLAGS.length; i++) {
             if (prefs.getBoolean(FLAGS[i], true)) bits |= 1 << i;
         }
-        if (lite()) bits = (bits & ~(2 | 4 | 16)) | 512;
+        if (lite()) bits = (bits & ~(2 | 4)) | 2048;
         boolean touch = host.getPackageManager().hasSystemFeature(
                 android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
         return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6)
-                | (touch ? 1024 : 0);
+                | (touch ? 1024 : 0) | (isLightTheme() ? 512 : 0);
+    }
+
+    String caption(String page) {
+        if ("updates".equals(page) || "system".equals(page) || "about".equals(page)) {
+            String ver = "";
+            try {
+                ver = host.getPackageManager().getPackageInfo(host.getPackageName(), 0).versionName;
+            } catch (PackageManager.NameNotFoundException ignored) { }
+            return "altvOS " + ver + "\nAndroid " + Build.VERSION.RELEASE + " • " + Build.MODEL;
+        }
+        return "";
     }
 
     private static long parseLong(String s) { try { return Long.parseLong(s); } catch (Exception e) { return 0; } }
@@ -102,6 +142,7 @@ final class DeviceSettings {
     private void add(String label, String value, String action) {
         rows.add(new Row(label, value == null ? "" : value, action));
     }
+    private void header(String label) { rows.add(new Row(label, "", "header")); }
     private void info(String label, String value) { add(label, value, ""); }
     private void page(String label, String page) { add(label, "", "page:" + page); }
     private void toggle(String label, String key) {
@@ -159,6 +200,7 @@ final class DeviceSettings {
     }
 
     private void network() {
+        header(t("section.connection"));
         ConnectivityManager cm = host.getSystemService(ConnectivityManager.class);
         Network active = cm.getActiveNetwork();
         NetworkCapabilities caps = cm.getNetworkCapabilities(active);
@@ -167,7 +209,10 @@ final class DeviceSettings {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "Wi-Fi" :
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "VPN" : t("connected");
         system(t("settings.wifi_internet"), type, Settings.ACTION_WIFI_SETTINGS);
+        system(t("settings.vpn"), Settings.ACTION_VPN_SETTINGS);
+        system(t("settings.wireless"), Settings.ACTION_WIRELESS_SETTINGS);
         if (caps != null) {
+            header(t("section.info"));
             info(t("settings.internet"), caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     ? t("yes") : t("unconfirmed"));
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
@@ -185,11 +230,10 @@ final class DeviceSettings {
                 }
             }
         }
-        system(t("settings.vpn"), Settings.ACTION_VPN_SETTINGS);
-        system(t("settings.wireless"), Settings.ACTION_WIRELESS_SETTINGS);
     }
 
     private void storage() {
+        header(t("section.storage"));
         StatFs fs = new StatFs(Environment.getDataDirectory().getPath());
         info(t("settings.internal"), Formatter.formatFileSize(host, fs.getTotalBytes()));
         info(t("settings.free"), Formatter.formatFileSize(host, fs.getAvailableBytes()));
@@ -220,12 +264,11 @@ final class DeviceSettings {
 
     private void sleepRows() {
         Integer screen = timeout(false), sleep = timeout(true);
-        system(t("settings.screensaver"), Settings.ACTION_DREAM_SETTINGS);
+        add(t("settings.screen_off"), duration(screen), "page:interval");
         String sleepValue = sleep != null && sleep == 0 ? t("unlimited") : duration(sleep);
         // W2 TvSettings crashes creating DaydreamActivity even though it is exported.
         if (W2) info(t("settings.device_sleep"), sleepValue);
         else system(t("settings.device_sleep"), sleepValue, "sleepSettings");
-        add(t("settings.screen_off"), duration(screen), "page:interval");
         if (sleep != null && sleep > 0 && screen != null && (screen < 0 || sleep < screen))
             info(t("settings.sleep_limit"), duration(sleep));
         if (prefs.contains(ORIGINAL) && Settings.System.canWrite(host))
@@ -276,26 +319,28 @@ final class DeviceSettings {
                 page(t("settings.general"), "general");
                 page(t("settings.accounts"), "accounts");
                 page(t("settings.media"), "media");
-                page(t("settings.look"), "look");
-                page(t("settings.wall"), "wall");
-                page(t("settings.sleep"), "sleep");
+                page(t("settings.screensaver_wall"), "wall");
                 page(t("settings.notifications"), "notifications");
                 page(t("settings.remotes"), "remotes");
                 page(t("settings.access"), "access");
                 page(t("settings.apps"), "apps");
                 page(t("settings.network"), "network");
-                page(t("settings.storage"), "storage");
                 page(t("settings.system"), "system");
                 break;
             case "general":
+                header(t("section.info"));
                 page(t("settings.about"), "about");
-                page(t("settings.look"), "look");
-                add(t("settings.screen_off"), duration(timeout(false)), "page:interval");
+                add(t("settings.look"), t("theme." + themeMode()), "page:look");
+                page(t("settings.storage"), "storage");
+                header(t("section.sleep"));
+                sleepRows();
+                header(t("section.region"));
                 add(t("settings.language"), Language.displayName(), "page:language");
                 system(t("settings.locale"), Locale.getDefault().getDisplayLanguage(Language.locale()), Settings.ACTION_LOCALE_SETTINGS);
                 system(t("settings.keyboard"), Settings.ACTION_INPUT_METHOD_SETTINGS);
                 system(t("settings.datetime"), host.clockText(), Settings.ACTION_DATE_SETTINGS);
                 info(t("settings.timezone"), TimeZone.getDefault().getID());
+                header(t("section.privacy"));
                 system(t("settings.privacy"), Settings.ACTION_PRIVACY_SETTINGS);
                 system(t("settings.security"), Settings.ACTION_SECURITY_SETTINGS);
                 system(t("settings.legal"), Settings.ACTION_SHOW_REGULATORY_INFO);
@@ -324,11 +369,14 @@ final class DeviceSettings {
                 break;
             case "accounts":
                 if (!W2) system(t("settings.profiles"), "android.settings.USER_SETTINGS");
+                add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
+                        on(host.profile.enabled() || host.profile.local()), "toggle:photo");
                 system(t("settings.sync"), Settings.ACTION_SYNC_SETTINGS);
                 system(t("settings.add_account"), Settings.ACTION_ADD_ACCOUNT);
                 break;
             case "wall":
                 Wallpapers wall = host.walls;
+                header(t("section.wallpaper"));
                 add(t("settings.wall"), on(wall.enabled()), "wall:enabled");
                 toggle(t("settings.shelf"), "shelf");
                 add(t("settings.source"), wall.sourceName(), "wall:source");
@@ -349,12 +397,13 @@ final class DeviceSettings {
                 }
                 break;
             case "look":
+                header(t("section.launcher"));
+                add(t("settings.theme"), t("theme." + themeMode()), "theme");
                 toggleLite();
                 String curIcon = "icon.default";
                 for (String[] icon : ICONS) if (icon[0].equals(currentIcon())) curIcon = icon[2];
                 add(t("settings.app_icon"), t(curIcon), "page:icon");
                 toggle(t("settings.shelf_recs"), "shelf");
-                toggle(t("settings.youtube"), "youtube");
                 toggle(t("settings.glass"), "glass");
                 toggle(t("settings.zoom"), "zoom");
                 toggle(t("settings.clock"), "clock");
@@ -385,11 +434,14 @@ final class DeviceSettings {
                     add(t(icon[2]), icon[0].equals(currentIcon()) ? "\u25cf" : "", "icon:" + icon[0]);
                 break;
             case "media":
+                header(t("section.video"));
                 Display.Mode mode = host.getWindowManager().getDefaultDisplay().getMode();
                 system(t("settings.screen"), mode.getPhysicalWidth() + " × " + mode.getPhysicalHeight(), Settings.ACTION_DISPLAY_SETTINGS);
                 info(t("settings.refresh"), String.format(Language.locale(), t("hz"), mode.getRefreshRate()));
                 info(t("settings.hdr"), host.getWindowManager().getDefaultDisplay().getHdrCapabilities()
                         .getSupportedHdrTypes().length > 0 ? t("yes") : t("undeclared"));
+                system(t("settings.cast"), Settings.ACTION_CAST_SETTINGS);
+                header(t("section.audio"));
                 int volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
                 int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
                 add(t("settings.volume"), volume + " / " + max, audio.isVolumeFixed() ? "" : "volume");
@@ -408,16 +460,24 @@ final class DeviceSettings {
                 info(t("settings.altvos_notifications"), on(host.getSystemService(NotificationManager.class).areNotificationsEnabled()));
                 system(t("settings.dnd"), "android.settings.ZEN_MODE_SETTINGS");
                 system(t("settings.notification_access"), Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-                page(t("settings.apps"), "apps");
                 break;
             case "remotes":
+                header(t("section.remote"));
+                boolean override = PowerMenuService.overrideEnabled(host);
+                add(t("settings.home_override"),
+                        !override ? t("off")
+                                : PowerMenuService.ready() ? t("on") : t("settings.home_override_service"),
+                        "toggle:homeOverride");
+                system(t("settings.hdmi_cec"), "vendor");
                 system(t("settings.bluetooth"), Settings.ACTION_BLUETOOTH_SETTINGS);
                 system(t("settings.hard_keyboard"), Settings.ACTION_HARD_KEYBOARD_SETTINGS);
-                system(t("settings.hdmi_cec"), "vendor");
+                boolean hasDevices = false;
                 for (int id : InputDevice.getDeviceIds()) {
                     InputDevice device = InputDevice.getDevice(id);
-                    if (device != null && !device.isVirtual() && (Build.VERSION.SDK_INT < 29 || device.isExternal()))
+                    if (device != null && !device.isVirtual() && (Build.VERSION.SDK_INT < 29 || device.isExternal())) {
+                        if (!hasDevices) { header(t("section.devices")); hasDevices = true; }
                         info(t("settings.device"), device.getName());
+                    }
                 }
                 break;
             case "access":
@@ -426,12 +486,14 @@ final class DeviceSettings {
                 system(t("settings.font_size"), "android.settings.FONT_SIZE");
                 break;
             case "apps":
+                header(t("section.manage"));
                 system(t("settings.all_apps"), Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
                 system(t("settings.default_apps"), Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
                 system(t("settings.home"), Settings.ACTION_HOME_SETTINGS);
                 system("altvOS", "app:" + host.getPackageName());
                 LauncherActivity.AppEntry[] apps = host.installedApps();
                 java.util.Arrays.sort(apps, (a,b) -> a.title.compareToIgnoreCase(b.title));
+                if (apps.length > 0) header(t("section.installed"));
                 for (LauncherActivity.AppEntry app : apps) {
                     if (app.info != null) add(app.title, "", "app:" + app.packageName);
                 }
@@ -439,21 +501,24 @@ final class DeviceSettings {
             case "network": network(); break;
             case "storage": storage(); break;
             case "system":
-                page(t("settings.about"), "about");
+                header(t("section.info"));
                 add(t("settings.setup"), "altvOS", "setup");
-                add(t("settings.auto_updates"), on(UpdateJob.enabled(host)), "toggle:autoUpdates");
-                add(t("settings.check_updates"), "altvOS", "update");
+                header(t("section.maintenance"));
+                page(t("settings.updates"), "updates");
                 add(t("settings.muse_pair"), host.museGadget().settingsValue(), "muse:pair");
                 add(t("settings.mic_test"), "", "mic:test");
-                system(t("settings.system_update"), "android.settings.SYSTEM_UPDATE_SETTINGS");
                 system(t("settings.security"), Settings.ACTION_SECURITY_SETTINGS);
-                system(t("settings.slimbox"), "vendor");
                 system(t("settings.developer"), Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                system(t("settings.slimbox"), "vendor");
                 info(t("settings.reset"), t("settings.reset_value"));
+                system(t("settings.all_android"), Settings.ACTION_SETTINGS);
+                break;
+            case "updates":
+                add(t("settings.check_updates"), "altvOS", "update");
+                add(t("settings.auto_updates"), on(UpdateJob.enabled(host)), "toggle:autoUpdates");
+                system(t("settings.system_update"), "android.settings.SYSTEM_UPDATE_SETTINGS");
                 break;
         }
-        if (!page.equals("root") && !page.equals("interval") && !page.equals("language") && !page.equals("icon"))
-            system(t("settings.all_android"), Settings.ACTION_SETTINGS);
     }
 
     Row[] list(String page) {
@@ -485,6 +550,10 @@ final class DeviceSettings {
                 }
                 return true;
             }
+            if (action.equals("theme")) {
+                cycleTheme(direction);
+                return true;
+            }
             if (action.startsWith("wall:")) return host.walls.apply(action.substring(5), direction);
             if (action.equals("saver:minutes")) {
                 int[] choices = {1, 3, 5, 10, 15, 30};
@@ -509,6 +578,12 @@ final class DeviceSettings {
                 host.runOnUiThread(host.updates::check);
             } else if (action.equals("toggle:autoUpdates")) {
                 UpdateJob.setEnabled(host, !UpdateJob.enabled(host));
+            } else if (action.equals("toggle:homeOverride")) {
+                boolean next = !PowerMenuService.overrideEnabled(host);
+                PowerMenuService.setOverrideEnabled(host, next);
+                if (next && !PowerMenuService.ready()) {
+                    host.startActivity(intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                }
             } else if (action.startsWith("toggle:")) {
                 String key = action.substring(7);
                 if (key.equals("photo")) host.profile.toggle();

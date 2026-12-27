@@ -23,11 +23,31 @@ final class WallpaperFrame {
     }
 
     private static void write(FileChannel channel, Bitmap image) throws IOException {
-        if (image.getConfig() != Bitmap.Config.RGB_565 || image.getRowBytes() != image.getWidth() * 2)
+        int width = image.getWidth();
+        int height = image.getHeight();
+        if (image.getConfig() != Bitmap.Config.RGB_565 || image.getRowBytes() != width * 2)
             throw new IOException("Unexpected wallpaper format");
-        int length = bytes(image.getWidth());
-        image.copyPixelsToBuffer(channel.map(FileChannel.MapMode.READ_WRITE, channel.position(), length));
-        channel.position(channel.position() + length);
+        // Stream in 32-row strips instead of channel.map(), which retains a
+        // 4.15 MiB MappedByteBuffer mapping on Android until GC finalization.
+        int stripRows = Math.min(height, 32);
+        int[] pixels = new int[width * stripRows];
+        ByteBuffer buf = ByteBuffer.allocate(width * stripRows * 2);
+        for (int y = 0; y < height; y += stripRows) {
+            int rows = Math.min(stripRows, height - y);
+            image.getPixels(pixels, 0, width, 0, y, width, rows);
+            buf.clear();
+            int count = width * rows;
+            for (int i = 0; i < count; i++) {
+                int c = pixels[i];
+                int px = (((c >> 16) & 0xF8) << 8)
+                        | (((c >> 8) & 0xFC) << 3)
+                        | ((c & 0xF8) >>> 3);
+                buf.put((byte) (px & 0xFF));
+                buf.put((byte) ((px >> 8) & 0xFF));
+            }
+            buf.flip();
+            while (buf.hasRemaining()) channel.write(buf);
+        }
     }
 
     // Only the decode worker writes. Publish by rename after the generation check.

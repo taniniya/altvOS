@@ -7,6 +7,9 @@ uniform sampler2D artwork;
 #endif
 uniform vec4 first;
 uniform vec3 last;
+#ifndef ARTWORK
+uniform vec3 dimColor;
+#endif
 
 void main() {
 #ifdef ARTWORK
@@ -23,6 +26,6 @@ void main() {
 #ifdef ARTWORK
     color = vec4(mix(rgb, art, first.a), 1.);
 #else
-    color = vec4(mix(rgb, vec3(16.,14.,18.)/255., first.a * (187./255.)), 1.);
+    color = vec4(mix(rgb, dimColor, first.a * (187./255.)), 1.);
 #endif
 }

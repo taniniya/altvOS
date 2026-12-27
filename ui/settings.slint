@@ -10,65 +10,127 @@ component SettingsList inherits Rectangle {
     in property <bool> show-focus:true;
     in property <string> section;
     in property <bool> rtl;
+    in property <bool> light:true;
     in property <length> shift;
+    in property <float> fade:1;
     property <bool> interval:section=="interval";
-    x:root.u*(section=="root" ? 8.86 : 8.99) + shift;
-    y:root.u*1.60;width:root.u*6.73;height:root.u*7.38;clip:true;
+    x:root.u*8.78 + shift;
+    y:root.u*1.48;width:root.u*6.82;height:root.u*7.50;clip:true;
     property <int> first: max(0,min(root.rows.length - 11, root.selected - 7));
     // Scroll the list as a unit. Focus only changes the background inside a fixed row.
-    out property <length> pitch:root.u*(root.interval ? 0.672 : 0.655);
+    out property <length> pitch:root.u*(root.interval ? 0.665 : 0.642);
     out property <length> scroll-offset:first * pitch;
-    animate scroll-offset {duration:135ms;easing:ease-out;}
-    for row[i] in root.rows: Rectangle {
-        property <bool> current:root.show-focus && i==root.selected;
-        property <float> press-level:self.current && root.pressed ? 1 : 0;
-        animate press-level {duration:75ms;easing:ease-out;}
+    animate scroll-offset {duration:140ms;easing:ease-out;}
+    for row[i] in root.rows: row-box := Rectangle {
+        property <bool> is-header: row.action == "header";
+        property <bool> actionable: !self.is-header && row.action != "";
+        property <bool> current: !self.is-header && root.show-focus && i == root.selected;
+        property <float> press-level: self.current && self.actionable && root.pressed ? 1 : 0;
+        animate press-level {duration:70ms;easing:ease-out;}
         property <bool> checked:(root.interval || root.section=="language") && row.value=="✓";
-        width:root.u*6.48; height:root.u*0.55;
+        width:root.u*6.50; height:root.u*0.535;
         x:(parent.width - self.width)/2;
-        y:root.u*0.39 + i*parent.pitch - parent.scroll-offset - self.height/2;
-        property <float> focus-level:self.current ? 1 : 0;
-        animate focus-level {duration:120ms;easing:ease-out;}
-        // A simultaneous text/background fade passes through zero contrast.
-        property <bool> bright:focus-level > 0.18;
-        property <color> ink:self.bright ? #27252b : #ffffff;
-        Rectangle {
-            width:parent.width + root.u*(0.10 * parent.focus-level - 0.22 * parent.press-level);
-            height:parent.height + root.u*(0.045 * parent.focus-level - 0.065 * parent.press-level);
-            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
-            drop-shadow-color:#13121b.with-alpha(parent.focus-level * 0.25);
-            drop-shadow-blur:0;
-            drop-shadow-offset-y:root.u*0.03;
-            border-radius:self.height/2;
-            background:#ffffff.with-alpha(0.23 + 0.77 * parent.focus-level);
+        y:root.u*0.42 + i*parent.pitch - parent.scroll-offset - self.height/2;
+        visible: self.y + self.height > -root.u*0.12 && self.y < parent.height + root.u*0.12;
+        // Soft top/bottom edge fade only for rows scrolling outside the visible window.
+        property <float> top-fade: self.y >= root.u*0.10 ? 1 : clamp((self.y + self.height * 0.55) / (root.u * 0.42), 0, 1);
+        property <float> bot-fade: clamp((parent.height - self.y - self.height * 0.30) / (root.u * 0.52), 0, 1);
+        property <float> alpha: clamp(root.fade * min(self.top-fade, self.bot-fade), 0, 1);
+        property <float> focus-level: self.current ? 1 : 0;
+        animate focus-level {duration:110ms;easing:ease-out;}
+        // A simultaneous text/background fade passes through zero contrast in dark mode.
+        property <bool> bright: root.light || focus-level > 0.18;
+        property <color> ink: (self.bright ? #15151a : #ffffff).with-alpha(self.alpha);
+        property <color> val-ink: (root.light
+            ? (focus-level > 0.18 ? #4c4b55 : #585664)
+            : (focus-level > 0.18 ? #444954 : #ffffffa8)).with-alpha(self.alpha);
+        property <color> chev-ink: (root.light
+            ? (focus-level > 0.18 ? #403f48 : #605e6c)
+            : (focus-level > 0.18 ? #444954 : #ffffff7a)).with-alpha(self.alpha);
+        if self.is-header: Text {
+            x: root.u*0.26;
+            y: root.u*0.16;
+            width: parent.width - root.u*0.52;
+            height: parent.height - root.u*0.16;
+            vertical-alignment: bottom;
+            horizontal-alignment: root.rtl ? right : left;
+            text: row.label;
+            font-size: root.u*0.195;
+            font-weight: 600;
+            letter-spacing: root.u*0.012;
+            color: (root.light ? #555361 : #ffffff).with-alpha((root.light ? 0.86 : 0.52) * row-box.alpha);
+            overflow: elide;
         }
-        property <bool> arrow:(row.action!="" && row.value=="" && (!root.interval || row.action=="write" || row.action=="android.settings.DISPLAY_SETTINGS")) || row.action=="page:interval"
-            || row.action=="page:language" || row.action=="sleepSettings" || row.action=="timeout:restore";
-        Text {
-            x:root.rtl ? value.width + root.u*0.42 : root.u*0.26; y:0px;
-            width:parent.width - root.u*0.68 - value.width;
-            height:parent.height;vertical-alignment:center;
-            text:row.label;color:parent.ink;font-size:root.u*0.317;
-            font-weight:600;overflow:elide;
+        // Static-geometry shadow under the focused pill: fixed width, height, radius,
+        // and blur so Skia caches ONE single RRect blur mask (~300 KiB) instead of
+        // allocating a distinct GPU blur texture for every animated focus-level step.
+        if !self.is-header && row-box.focus-level > 0.01 && row-box.alpha > 0.15: Rectangle {
+            width: row-box.width + root.u*0.11;
+            height: row-box.height + root.u*0.042;
+            x: (row-box.width - self.width)/2;
+            y: (row-box.height - self.height)/2;
+            border-radius: self.height/2;
+            drop-shadow-color: #13121b.with-alpha(row-box.focus-level * (root.light ? 0.18 : 0.34) * row-box.alpha);
+            drop-shadow-blur: root.u*0.12;
+            drop-shadow-offset-y: root.u*0.032;
+        }
+        if !self.is-header: Rectangle {
+            width: row-box.width + root.u*(0.11 * row-box.focus-level - 0.18 * row-box.press-level);
+            height: row-box.height + root.u*(0.042 * row-box.focus-level - 0.055 * row-box.press-level);
+            x: (row-box.width - self.width)/2;
+            y: (row-box.height - self.height)/2;
+            border-radius: self.height/2;
+            border-width: row-box.focus-level < 0.5 ? 1px : 0px;
+            border-color: #ffffff.with-alpha((root.light ? 0.24 : 0.09) * (1 - row-box.focus-level) * row-box.alpha);
+            background: (root.light ? #f7f6fc : #ffffff).with-alpha(
+                ((root.light ? 0.28 : 0.12) + (root.light ? 0.72 : 0.88) * row-box.focus-level) * row-box.alpha
+            );
+        }
+        property <bool> arrow: !self.is-header && (
+            (row.action!="" && row.value=="" && (!root.interval || row.action=="write" || row.action=="android.settings.DISPLAY_SETTINGS"))
+            || row.action=="page:interval" || row.action=="page:language" || row.action=="page:look"
+            || row.action=="sleepSettings" || row.action=="timeout:restore"
+        );
+        if !self.is-header: Text {
+            x: root.rtl ? val.width + root.u*0.42 : root.u*0.26;
+            y: 0px;
+            width: row-box.width - root.u*0.68 - val.width;
+            height: row-box.height;
+            vertical-alignment: center;
+            text: row.label;
+            color: row-box.ink;
+            font-size: root.u*0.308;
+            font-weight: 500;
+            overflow: elide;
             horizontal-alignment: root.rtl ? right : left;
         }
-        value := Text {
-            width:min(root.u*3.4,self.preferred-width);height:parent.height;
-            x:root.rtl ? root.u*(parent.arrow ? 0.57 : 0.26) : parent.width - self.width - root.u*(parent.arrow ? 0.57 : 0.26); y:0px;
-            text:parent.checked ? "" : row.value; horizontal-alignment: root.rtl ? left : right; vertical-alignment:center;
-            color:parent.bright ? #394f5b : #ffffffbb;font-size:root.u*0.272;overflow:elide;
+        val := Text {
+            visible: !row-box.is-header;
+            width: row-box.is-header ? 0px : min(root.u*3.4, self.preferred-width);
+            height: row-box.height;
+            x: root.rtl ? root.u*(row-box.arrow ? 0.57 : 0.26) : row-box.width - self.width - root.u*(row-box.arrow ? 0.57 : 0.26);
+            y: 0px;
+            text: row-box.checked || row-box.is-header ? "" : row.value;
+            horizontal-alignment: root.rtl ? left : right;
+            vertical-alignment: center;
+            color: row-box.val-ink;
+            font-size: root.u*0.268;
+            overflow: elide;
         }
-        if self.checked: Path {
-            x:root.rtl ? root.u*0.26 : parent.width - root.u*0.53; y:(parent.height - self.height)/2;
-            width:root.u*0.27; height:self.width;
-            viewbox-width:20;viewbox-height:20;commands:"M1 10L8 18L19 1";
-            stroke:parent.ink; stroke-width:root.u*0.035;
+        if !self.is-header && self.checked: Path {
+            x: root.rtl ? root.u*0.26 : row-box.width - root.u*0.53;
+            y: (row-box.height - self.height)/2;
+            width: root.u*0.26; height: self.width;
+            viewbox-width: 20; viewbox-height: 20; commands: "M1 10L8 18L19 1";
+            stroke: row-box.ink; stroke-width: root.u*0.034;
         }
         if self.arrow: Path {
-            x:root.rtl ? root.u*0.28 : parent.width - root.u*0.42;y:(parent.height - self.height)/2;
-            width:root.u*0.136;height:root.u*0.245;
-            viewbox-width:10;viewbox-height:18;commands: root.rtl ? "M9 1L1 9L9 17" : "M1 1L9 9L1 17";
-            stroke:parent.bright ? #40535e : #ffffff88;stroke-width:root.u*0.032;
+            x: root.rtl ? root.u*0.28 : row-box.width - root.u*0.42;
+            y: (row-box.height - self.height)/2;
+            width: root.u*0.132; height: root.u*0.238;
+            viewbox-width: 10; viewbox-height: 18;
+            commands: root.rtl ? "M9 1L1 9L9 17" : "M1 1L9 9L1 17";
+            stroke: row-box.chev-ink; stroke-width: root.u*0.030;
         }
     }
 }
@@ -81,6 +143,8 @@ export component Preferences inherits Rectangle {
     in property <int> selected;
     in property <bool> pressed;
     in property <bool> rtl;
+    in property <bool> light: true;
+    in property <string> caption;
     in property <string> volume-hint;
     in property <string> sleep-hint;
     in property <string> sleep-more;
@@ -90,48 +154,64 @@ export component Preferences inherits Rectangle {
     in property <image> gear-art;
     in property <image> backdrop;
     in property <bool> interactive: true;
+    in property <bool> allow-focus: true;
+    in property <bool> focus-early: false;
     in property <bool> back;
     in property <float> progress;
     callback navigate(int);
     callback move-selection(int);
-    property <float> t:clamp(progress/0.93,0,1);
-    property <float> remaining:(1 - t)*(1 - t)*(1 + 1.6*t);
-    property <float> blend:smoothstep(0.025,0.66,progress);
+    property <float> out-t: clamp(progress / 0.55, 0, 1);
+    property <float> out-ease: 1 - (1 - out-t) * (1 - out-t);
+    property <float> out-fade: 1 - smoothstep(0.0, 0.52, progress);
+    property <float> in-t: clamp((progress - 0.04) / 0.72, 0, 1);
+    property <float> in-rem: (1 - in-t) * (1 - in-t) * (1 - in-t);
+    property <float> in-fade: smoothstep(0.04, 0.68, progress);
     pure function smoothstep(low:float, high:float, value:float) -> float {
         let v = clamp((value - low)/(high - low),0,1);
         return v*v*(3 - 2*v);
     }
     Image { width:root.width; height:root.height; image-fit:fill; source:root.backdrop; }
-    if root.progress<1: Text {
-        text:root.previous.title; y:root.u*0.52; width:root.width; horizontal-alignment:center;
-        font-size:root.u*0.49; font-weight:700; color:#ffffffbf;
-        opacity:1 - root.smoothstep(0.18,0.82,root.progress);
+    // Soft title crossfade in place matching tvOS 27.
+    if root.progress < 0.72 && root.previous.title != "": Text {
+        text: root.previous.title;
+        y: root.u*0.48; width: root.width; horizontal-alignment: center;
+        font-size: root.u*0.48; font-weight: 700;
+        color: (root.light ? #54525c : #ffffffd0).with-alpha(1 - root.smoothstep(0.10, 0.65, root.progress));
     }
     Text {
-        opacity:root.smoothstep(0.18,0.82,root.progress);
-        text:root.title; y:root.u*0.52; width:root.width; horizontal-alignment:center;
-        font-size:root.u*0.49; font-weight:700; color:#ffffffbf;
+        text: root.title;
+        y: root.u*0.48; width: root.width; horizontal-alignment: center;
+        font-size: root.u*0.48; font-weight: 700;
+        color: (root.light ? #54525c : #ffffffd0).with-alpha(root.smoothstep(0.18, 0.78, root.progress));
     }
-    property <string> category: section=="root" ? rows[selected].action : "page:" + section;
+    property <string> category: section=="root" && selected>=0 && selected<rows.length ? rows[selected].action : "page:" + section;
+    property <color> glyph-ink: root.light ? #f2f3f8 : #eceef4;
+    // Left squircle card anchored calmly on the left like tvOS 27.
     Rectangle {
-        width:root.u*4.55;height:self.width; x:root.u*2.36; y:root.u*2.10;
-        border-radius:root.u*1.03; background:@linear-gradient(165deg, #edf2ebaf, #dfd6bfab);
-        border-width:1px; border-color:#ffffff13;
+        width: root.u*4.55; height: self.width;
+        x: root.u*2.26; y: root.u*2.06;
+        border-radius: root.u*1.03;
+        background: root.light
+            ? @linear-gradient(162deg, #84828a, #706e76)
+            : @linear-gradient(162deg, #3c3e47, #2a2c34);
+        border-width: 1px;
+        border-color: root.light ? #ffffff30 : #ffffff18;
         if root.interval || root.category=="page:general" || root.category=="page:about": Text {
-            text:"altvOS";font-weight:700;font-size:root.u*0.78;letter-spacing:-root.u*0.048;
-            horizontal-alignment:center; vertical-alignment:center;color:#455054;
+            text: "altvOS"; font-weight: 700; font-size: root.u*0.78; letter-spacing: -root.u*0.048;
+            horizontal-alignment: center; vertical-alignment: center;
+            color: root.glyph-ink;
         }
-        if root.category=="page:system": Image {
-            source:root.gear-art; width:root.u*3.1; height:self.width;
+        if root.category=="page:system" || root.category=="page:updates": Image {
+            source: root.gear-art; width: root.u*3.0; height: self.width;
         }
-        if !root.interval && root.category!="page:general" && root.category!="page:system" && root.category!="page:about": Path {
-            width:root.u*2.42;height:self.width;
-            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
-            viewbox-width:24;viewbox-height:24;
-            stroke:#182b36;stroke-width:root.u*0.15;fill:transparent;
+        if !root.interval && root.category!="page:general" && root.category!="page:system" && root.category!="page:updates" && root.category!="page:about": Path {
+            width: root.u*2.38; height: self.width;
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: root.glyph-ink; stroke-width: root.u*0.145; fill: transparent;
             commands:root.category=="page:accounts" ? "M7 8A5 5 0 1 1 17 8A5 5 0 1 1 7 8 M3 22C3 12 21 12 21 22"
                 :root.category=="page:media" ? "M2 4H22V18H2Z M8 21H16 M10 8L15 11L10 14Z"
-                :root.category=="page:wall" ? "M2 4H22V20H2Z M2 17L9 10L14 15L17 12L22 17 M16 8A1 1 0 1 1 18 8A1 1 0 1 1 16 8"
+                :root.category=="page:wall" ? "M2 4H22V20H2Z M17 17L9 10L14 15L17 12L22 17 M16 8A1 1 0 1 1 18 8A1 1 0 1 1 16 8"
                 :root.category=="page:look" ? "M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2 M12 2V22 M15 3V21 M18 5V19"
                 :root.category=="page:sleep" ? "M10 3A9 9 0 1 0 21 15Q9 17 10 3Z"
                 :root.category=="page:notifications" ? "M4 17Q6 14 6 9A6 6 0 0 1 18 9Q18 14 20 17Z M10 20Q12 23 14 20"
@@ -142,34 +222,37 @@ export component Preferences inherits Rectangle {
                 : "M3 15L6 4H18L21 15V20H3Z M3 15H21 M16 17.5H18";
         }
     }
-    if root.interval || root.rows[root.selected].action=="page:interval": Text {
-        x:root.u*0.93; y:root.u*7.1; width:root.u*7.42;
-        text:root.sleep-hint + (root.interval ? root.sleep-more : "");
-        color:#fffaf0; horizontal-alignment:center; wrap:word-wrap;
-        font-size:root.u*0.238; font-weight:500;
+    property <string> left-note: root.interval || (root.selected>=0 && root.selected<root.rows.length && root.rows[root.selected].action=="page:interval")
+        ? root.sleep-hint + (root.interval ? root.sleep-more : "")
+        : root.selected>=0 && root.selected<root.rows.length && root.rows[root.selected].action=="volume"
+        ? root.volume-hint
+        : root.caption;
+    if root.left-note != "": Text {
+        x: root.u*0.82; y: root.u*6.96; width: root.u*7.42;
+        text: root.left-note;
+        color: (root.light ? #3d3b46 : #ffffff).with-alpha((root.light ? 0.90 : 0.72) * root.in-fade);
+        horizontal-alignment: center; wrap: word-wrap;
+        font-size: root.u*0.232; font-weight: 500;
     }
-    if root.rows[root.selected].action=="volume": Text {
-        x:root.u*0.4;y:root.u*6.9;width:root.u*8;
-        text:root.volume-hint;
-        color:#fffb;horizontal-alignment:center;font-size:root.u*0.235;
-    }
-    if root.progress<0.66: SettingsList {
-        u:root.u; rows:root.previous.rows; selected:root.previous.selected;
-        section:root.previous.section; rtl:root.rtl; opacity:1 - root.blend;
-        shift:root.u*(root.back ? 2 : -1)*(1 - root.remaining);
-        cache-rendering-hint:true;
+    // Zero offscreen FBOs: outgoing and incoming lists fade directly via per-row alpha.
+    if root.progress < 0.56 && root.previous.rows.length > 0: SettingsList {
+        u: root.u; rows: root.previous.rows; selected: root.previous.selected;
+        section: root.previous.section; rtl: root.rtl; light: root.light;
+        show-focus: false;
+        fade: root.out-fade;
+        shift: root.u * (root.back ? 1.35 : -1.35) * root.out-ease;
     }
     list := SettingsList {
-        u:root.u; rows:root.rows; selected:root.selected; pressed:root.pressed;
-        section:root.section; rtl:root.rtl; opacity:root.blend;
-        shift:root.u*(root.back ? -1 : 2)*root.remaining;
-        show-focus:root.progress>=0.84;
-        cache-rendering-hint:root.progress<0.84;
+        u: root.u; rows: root.rows; selected: root.selected; pressed: root.pressed;
+        section: root.section; rtl: root.rtl; light: root.light;
+        fade: root.in-fade;
+        shift: root.u * (root.back ? -1.40 : 1.45) * root.in-rem;
+        show-focus: root.allow-focus && (root.progress >= 0.78 || root.focus-early);
     }
     TouchArea {
         enabled: root.interactive;
-        property <length> dx:self.mouse-x - self.pressed-x;
-        property <length> dy:self.mouse-y - self.pressed-y;
+        property <length> dx: self.mouse-x - self.pressed-x;
+        property <length> dy: self.mouse-y - self.pressed-y;
         property <bool> dragging;
         moved => {
             if self.pressed && max(abs(self.dx),abs(self.dy))>root.u*0.18 { self.dragging=true; }
@@ -184,13 +267,13 @@ export component Preferences inherits Rectangle {
                 } else {
                     root.navigate(self.dx<0px ? 1 : -1);
                 }
-            } else if !self.dragging && root.progress>=0.84 {
+            } else if !self.dragging && (root.progress>=0.78 || root.focus-early) {
                 let local-y = self.mouse-y - list.y;
-                let offset = local-y - root.u*0.39 + list.scroll-offset;
+                let offset = local-y - root.u*0.42 + list.scroll-offset;
                 let index = round(offset/list.pitch);
-                if local-y>=0px && local-y<list.height && abs(offset - index*list.pitch)<=root.u*0.275
-                    && abs(self.mouse-x - list.x - list.width/2)<=root.u*3.24
-                    && index>=0 && index<root.rows.length { root.choose(index); }
+                if local-y>=0px && local-y<list.height && abs(offset - index*list.pitch)<=root.u*0.27
+                    && abs(self.mouse-x - list.x - list.width/2)<=root.u*3.25
+                    && index>=0 && index<root.rows.length && root.rows[index].action!="header" { root.choose(index); }
             }
         }
     }

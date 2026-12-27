@@ -103,11 +103,12 @@ impl super::Surface for OpenGLSurface {
             // Restore the animation budget before the next input event.
             ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
             let active = ctx.resource_cache_limit();
-            const IDLE: usize = 12 * 1024 * 1024;
+            const IDLE: usize = 2 * 1024 * 1024;
             if active > IDLE {
                 ctx.set_resource_cache_limit(IDLE);
                 ctx.set_resource_cache_limit(active);
             }
+            ctx.flush_and_submit();
             return;
         }
         const IDLE_BUDGET: usize = 8 * 1024 * 1024;
@@ -124,6 +125,7 @@ impl super::Surface for OpenGLSurface {
                 ctx.set_resource_cache_limit(IDLE_BUDGET);
                 ctx.set_resource_cache_limit(active_budget);
             }
+            ctx.flush_and_submit();
         }
     }
 
@@ -134,12 +136,19 @@ impl super::Surface for OpenGLSurface {
         size: PhysicalWindowSize,
         requested_graphics_api: Option<RequestedGraphicsAPI>,
     ) -> Result<Self, PlatformError> {
+        #[cfg(target_os = "android")]
+        let config_builder = glutin::config::ConfigTemplateBuilder::new()
+            .with_depth_size(0)
+            .with_stencil_size(0)
+            .with_alpha_size(0);
+        #[cfg(not(target_os = "android"))]
+        let config_builder = glutin::config::ConfigTemplateBuilder::new();
         Self::new_with_config(
             window_handle,
             display_handle,
             size,
             requested_graphics_api.as_ref().map(TryInto::try_into).transpose()?,
-            glutin::config::ConfigTemplateBuilder::new(),
+            config_builder,
             None,
         )
     }
@@ -453,13 +462,23 @@ impl OpenGLSurface {
                 .map_err(|e| format!("Could not find valid OpenGL display configurations: {e}"))?
                 .filter(|config| config_filter.as_ref().is_none_or(|filter_fn| filter_fn(config)))
                 .reduce(|accum, config| {
-                    let transparency_check = config.supports_transparency().unwrap_or(false)
-                        & !accum.supports_transparency().unwrap_or(false);
+                    #[cfg(target_os = "android")]
+                    {
+                        let key = |c: &glutin::config::Config| {
+                            (c.num_samples(), c.depth_size(), c.stencil_size(), c.alpha_size())
+                        };
+                        if key(&config) < key(&accum) { config } else { accum }
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let transparency_check = config.supports_transparency().unwrap_or(false)
+                            & !accum.supports_transparency().unwrap_or(false);
 
-                    if transparency_check || config.num_samples() < accum.num_samples() {
-                        config
-                    } else {
-                        accum
+                        if transparency_check || config.num_samples() < accum.num_samples() {
+                            config
+                        } else {
+                            accum
+                        }
                     }
                 })
                 .ok_or("Unable to find suitable GL config")?
