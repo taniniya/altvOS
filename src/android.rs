@@ -2125,6 +2125,17 @@ impl State {
         }
         let selected_entry = self.layout.entries.get(self.selected);
         let app = selected_entry.and_then(Entry::as_app);
+        // Recent-apps row (row 1) also reflects the focused app's color in
+        // the background tint, like the Dock row does.
+        if self.visible && row == 1 {
+            if let Some(app) = app {
+                ui.set_brand(if app.package == settings::PACKAGE {
+                    Color::from_rgb_u8(185, 194, 187)
+                } else {
+                    app.color
+                });
+            }
+        }
         let pkg = app
             .filter(|_| self.visible && row == 0)
             .map(|a| a.package.as_str())

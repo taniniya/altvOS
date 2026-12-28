@@ -444,7 +444,10 @@ export component Launcher inherits Window {
     Timer { running: root.fading; interval: 16ms; triggered()=>{ root.fading=false; } }
     Timer { running: root.pending || root.fetching-poster; interval: root.fetching-poster ? 32ms : 80ms; triggered()=>{root.fetch();} }
     property <bool> light-home: root.light-theme && !root.custom-wall && !root.show-cards;
-    out property <color> tint: focused-row>0 ? retained-left :
+    // Dock (row 0) and the recent-apps row (row 1, when present) tint the
+    // background with the focused app's brand color; deeper grid rows keep
+    // the retained tint.
+    out property <color> tint: focused-row>1 || (focused-row==1 && recent-count==0) ? retained-left :
         show-cards && stories[current-story].image.width>0 ? stories[current-story].left
         : root.light-theme ? root.brand.mix(#dfe2ec, 0.16) : root.brand.darker(2.4);
     out property <color> lower-tint: focused-row>0 ? retained-right :
