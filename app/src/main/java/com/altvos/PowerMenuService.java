@@ -89,6 +89,17 @@ public final class PowerMenuService extends AccessibilityService {
                         .build();
                 dispatchGesture(gesture, null, null);
             }
+            @Override public void scroll(int x, int y, int dx, int dy) {
+                int[] size = MouseMode.realScreenSize(PowerMenuService.this);
+                Path path = new Path();
+                path.moveTo(x, y);
+                path.lineTo(Math.max(0, Math.min(size[0] - 1, x + dx)),
+                        Math.max(0, Math.min(size[1] - 1, y + dy)));
+                GestureDescription gesture = new GestureDescription.Builder()
+                        .addStroke(new GestureDescription.StrokeDescription(path, 0, 300))
+                        .build();
+                dispatchGesture(gesture, null, null);
+            }
             @Override public int[] screenSize() { return MouseMode.realScreenSize(PowerMenuService.this); }
         });
         configure();

@@ -429,6 +429,25 @@ public final class LauncherActivity extends NativeActivity {
                             .postDelayed(up, 550);
                     else up.run();
                 }
+                @Override public void scroll(int x, int y, int dx, int dy) {
+                    long downAt = android.os.SystemClock.uptimeMillis();
+                    dispatchTouchEvent(android.view.MotionEvent.obtain(downAt, downAt,
+                            android.view.MotionEvent.ACTION_DOWN, x, y, 0));
+                    android.os.Handler handler =
+                            new android.os.Handler(android.os.Looper.getMainLooper());
+                    int steps = 12;
+                    for (int i = 1; i <= steps; i++) {
+                        final int step = i;
+                        handler.postDelayed(() -> dispatchTouchEvent(
+                                android.view.MotionEvent.obtain(downAt,
+                                        android.os.SystemClock.uptimeMillis(),
+                                        step == steps
+                                                ? android.view.MotionEvent.ACTION_UP
+                                                : android.view.MotionEvent.ACTION_MOVE,
+                                        x + dx * step / steps, y + dy * step / steps, 0)),
+                                step * 25L);
+                    }
+                }
                 @Override public int[] screenSize() {
                     android.view.View decor = getWindow().getDecorView();
                     if (decor.getWidth() > 0)

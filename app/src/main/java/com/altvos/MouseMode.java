@@ -27,6 +27,8 @@ final class MouseMode {
         void detachCursor(View cursor);
         /** Tap (or long-press) at screen coordinates. */
         void click(int x, int y, boolean longPress);
+        /** Swipe starting at (x, y) by (dx, dy); used for edge auto-scroll. */
+        void scroll(int x, int y, int dx, int dy);
         int[] screenSize();
     }
 
@@ -45,6 +47,16 @@ final class MouseMode {
     private boolean okConsumed;
     private boolean backConsumed;
     private long okDownAt;
+    // Smooth continuous movement: held D-pad keys drive a frame loop with
+    // accelerating velocity instead of one jump per key-repeat event.
+    private final boolean[] held = new boolean[4]; // up, down, left, right
+    private float fx = -1;
+    private float fy = -1;
+    private long holdStartedAt;
+    private long lastFrameAt;
+    private long lastScrollAt;
+    private boolean looping;
+    private final Runnable frameLoop = this::frame;
 
     MouseMode(Context context, Host host) {
         this.context = context;
@@ -161,7 +173,17 @@ final class MouseMode {
         }
 
         if (isDpadKey(code) && on) {
-            if (down) move(code, event.getRepeatCount());
+            int index = code == KeyEvent.KEYCODE_DPAD_UP ? 0
+                    : code == KeyEvent.KEYCODE_DPAD_DOWN ? 1
+                    : code == KeyEvent.KEYCODE_DPAD_LEFT ? 2 : 3;
+            if (down && event.getRepeatCount() == 0) {
+                if (!anyHeld()) holdStartedAt = SystemClock.uptimeMillis();
+                held[index] = true;
+                startLoop();
+            } else if (up) {
+                held[index] = false;
+                if (anyHeld()) holdStartedAt = SystemClock.uptimeMillis();
+            }
             return true;
         }
         return false;
@@ -172,10 +194,15 @@ final class MouseMode {
     void setOn(boolean enabled) {
         if (on == enabled) return;
         on = enabled;
+        if (!enabled) {
+            java.util.Arrays.fill(held, false);
+            looping = false;
+            main.removeCallbacks(frameLoop);
+        }
         main.post(() -> {
             if (enabled) {
                 int[] size = host.screenSize();
-                if (x < 0) { x = size[0] / 2; y = size[1] / 2; }
+                if (fx < 0) { fx = size[0] / 2f; fy = size[1] / 2f; }
                 clamp(size);
                 if (cursor == null) cursor = new CursorView(context);
                 host.attachCursor(cursor, x, y);
@@ -185,23 +212,72 @@ final class MouseMode {
         });
     }
 
-    private void move(int code, int repeat) {
+    private boolean anyHeld() {
+        return held[0] || held[1] || held[2] || held[3];
+    }
+
+    private void startLoop() {
+        if (looping) return;
+        looping = true;
+        lastFrameAt = SystemClock.uptimeMillis();
+        main.post(frameLoop);
+    }
+
+    /** ~60fps while any D-pad key is held: glide, accelerate, edge-scroll. */
+    private void frame() {
+        if (!on || !anyHeld()) { looping = false; return; }
+        long now = SystemClock.uptimeMillis();
+        float dt = Math.min(0.05f, (now - lastFrameAt) / 1000f);
+        lastFrameAt = now;
         int[] size = host.screenSize();
-        int step = Math.round(Math.min(110f, 16f + repeat * 5f) * density);
-        if (code == KeyEvent.KEYCODE_DPAD_LEFT) x -= step;
-        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) x += step;
-        if (code == KeyEvent.KEYCODE_DPAD_UP) y -= step;
-        if (code == KeyEvent.KEYCODE_DPAD_DOWN) y += step;
-        clamp(size);
-        if (cursor != null) {
-            final int cx = x, cy = y;
-            main.post(() -> host.moveCursor(cursor, cx, cy));
+        float dirX = (held[3] ? 1 : 0) - (held[2] ? 1 : 0);
+        float dirY = (held[1] ? 1 : 0) - (held[0] ? 1 : 0);
+        float length = (float) Math.hypot(dirX, dirY);
+        if (length > 0) {
+            // Ease in: precise at first, fast when held (long-press keeps
+            // moving because held state, not key repeats, drives this).
+            float heldFor = (now - holdStartedAt) / 1000f;
+            float ramp = Math.min(1f, heldFor / 0.9f);
+            float speed = size[0] * (0.22f + 0.75f * ramp * ramp);
+            fx += dirX / length * speed * dt;
+            fy += dirY / length * speed * dt;
+            clamp(size);
+            if (cursor != null) host.moveCursor(cursor, x, y);
+            edgeScroll(size, dirX, dirY, now);
         }
+        main.postDelayed(frameLoop, 16);
+    }
+
+    /**
+     * Cursor pushed against a screen edge while holding that direction:
+     * inject repeated swipes so lists/pages scroll under the cursor.
+     */
+    private void edgeScroll(int[] size, float dirX, float dirY, long now) {
+        if (now - lastScrollAt < 420) return;
+        float margin = Math.min(size[0], size[1]) * 0.07f;
+        int dx = 0;
+        int dy = 0;
+        if (dirY > 0 && fy >= size[1] - 1 - margin) dy = -Math.round(size[1] * 0.38f);
+        else if (dirY < 0 && fy <= margin) dy = Math.round(size[1] * 0.38f);
+        if (dirX > 0 && fx >= size[0] - 1 - margin) dx = -Math.round(size[0] * 0.30f);
+        else if (dirX < 0 && fx <= margin) dx = Math.round(size[0] * 0.30f);
+        if (dx == 0 && dy == 0) return;
+        lastScrollAt = now;
+        // Start the swipe away from the very edge so it registers as a drag.
+        int startX = Math.max(marginInt(size), Math.min(size[0] - marginInt(size), x));
+        int startY = Math.max(marginInt(size), Math.min(size[1] - marginInt(size), y));
+        host.scroll(startX, startY, dx, dy);
+    }
+
+    private static int marginInt(int[] size) {
+        return Math.round(Math.min(size[0], size[1]) * 0.12f);
     }
 
     private void clamp(int[] size) {
-        x = Math.max(0, Math.min(size[0] - 1, x));
-        y = Math.max(0, Math.min(size[1] - 1, y));
+        fx = Math.max(0, Math.min(size[0] - 1, fx));
+        fy = Math.max(0, Math.min(size[1] - 1, fy));
+        x = Math.round(fx);
+        y = Math.round(fy);
     }
 
     /** Arrow pointer, tip at the view's top-left corner. */
