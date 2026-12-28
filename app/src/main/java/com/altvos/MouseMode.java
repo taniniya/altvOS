@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -204,13 +203,15 @@ final class MouseMode {
                 int[] size = host.screenSize();
                 if (fx < 0) { fx = size[0] / 2f; fy = size[1] / 2f; }
                 clamp(size);
-                if (cursor == null) cursor = new CursorView(context);
-                host.attachCursor(cursor, x, y);
+                if (cursor == null) cursor = new PointerView(context);
+                host.attachCursor(cursor, x - pointerHalf(), y - pointerHalf());
             } else if (cursor != null) {
                 host.detachCursor(cursor);
             }
         });
     }
+
+    private int pointerHalf() { return Math.round(PointerView.SIZE_DP * density / 2f); }
 
     private boolean anyHeld() {
         return held[0] || held[1] || held[2] || held[3];
@@ -242,7 +243,7 @@ final class MouseMode {
             fx += dirX / length * speed * dt;
             fy += dirY / length * speed * dt;
             clamp(size);
-            if (cursor != null) host.moveCursor(cursor, x, y);
+            if (cursor != null) host.moveCursor(cursor, x - pointerHalf(), y - pointerHalf());
             edgeScroll(size, dirX, dirY, now);
         }
         main.postDelayed(frameLoop, 16);
@@ -280,41 +281,48 @@ final class MouseMode {
         y = Math.round(fy);
     }
 
-    /** Arrow pointer, tip at the view's top-left corner. */
-    static final class CursorView extends View {
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path arrow = new Path();
+    /**
+     * Round pointer (ring + center dot), centered in the view; the host
+     * positions the view so this center sits on the click point.
+     */
+    static final class PointerView extends View {
+        static final float SIZE_DP = 44f;
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float scale;
 
-        CursorView(Context context) {
+        PointerView(Context context) {
             super(context);
             scale = context.getResources().getDisplayMetrics().density;
-            fill.setColor(Color.WHITE);
-            fill.setStyle(Paint.Style.FILL);
-            stroke.setColor(Color.BLACK);
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(1.6f * scale);
-            stroke.setStrokeJoin(Paint.Join.ROUND);
-            float s = scale;
-            arrow.moveTo(2 * s, 1 * s);
-            arrow.lineTo(2 * s, 26 * s);
-            arrow.lineTo(9 * s, 20 * s);
-            arrow.lineTo(13 * s, 30 * s);
-            arrow.lineTo(17 * s, 28.5f * s);
-            arrow.lineTo(13 * s, 18.5f * s);
-            arrow.lineTo(21 * s, 18.5f * s);
-            arrow.close();
+            ring.setColor(Color.WHITE);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(3.2f * scale);
+            ringEdge.setColor(Color.argb(160, 0, 0, 0));
+            ringEdge.setStyle(Paint.Style.STROKE);
+            ringEdge.setStrokeWidth(5.6f * scale);
+            dot.setColor(Color.WHITE);
+            dot.setStyle(Paint.Style.FILL);
+            dotEdge.setColor(Color.argb(180, 0, 0, 0));
+            dotEdge.setStyle(Paint.Style.STROKE);
+            dotEdge.setStrokeWidth(1.6f * scale);
             setLayerType(LAYER_TYPE_SOFTWARE, null);
         }
 
         @Override protected void onMeasure(int w, int h) {
-            setMeasuredDimension(Math.round(24 * scale), Math.round(34 * scale));
+            int size = Math.round(SIZE_DP * scale);
+            setMeasuredDimension(size, size);
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            canvas.drawPath(arrow, fill);
-            canvas.drawPath(arrow, stroke);
+            float c = SIZE_DP * scale / 2f;
+            float ringRadius = 15f * scale;
+            canvas.drawCircle(c, c, ringRadius, ringEdge);
+            canvas.drawCircle(c, c, ringRadius, ring);
+            float dotRadius = 3.6f * scale;
+            canvas.drawCircle(c, c, dotRadius, dot);
+            canvas.drawCircle(c, c, dotRadius, dotEdge);
         }
     }
 
