@@ -480,8 +480,9 @@ final class DeviceSettings {
                                 : PowerMenuService.ready() ? t("on") : t("settings.home_override_service"),
                         "toggle:homeOverride");
                 add(t("settings.mouse_mode"),
-                        PowerMenuService.ready() ? t("on") : t("settings.home_override_service"),
-                        "mouse:accessibility");
+                        !PowerMenuService.ready() ? t("settings.home_override_service")
+                                : PowerMenuService.mouseOn() ? t("on") : t("off"),
+                        "mouse:toggle");
                 system(t("settings.hdmi_cec"), "vendor");
                 system(t("settings.bluetooth"), Settings.ACTION_BLUETOOTH_SETTINGS);
                 system(t("settings.hard_keyboard"), Settings.ACTION_HARD_KEYBOARD_SETTINGS);
@@ -581,8 +582,21 @@ final class DeviceSettings {
             if (action.equals("speaker:toggle")) { host.toggleSpeaker(); return true; }
             if (action.equals("muse:pair")) { host.museGadget().promptPairing(); return true; }
             if (action.equals("mic:test")) { host.micTest().open(); return true; }
-            if (action.equals("mouse:accessibility")) {
-                host.startActivity(intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            if (action.equals("mouse:toggle")) {
+                // Toggle right here: on tank there is no accessibility
+                // settings screen to send the user to. If the service is
+                // off, enable it directly; the launcher fallback cursor
+                // covers the moment until the service connects.
+                if (PowerMenuService.toggleMouse()) return true;
+                PowerMenuService.enableSelf(host);
+                return host.toggleMouseFallback();
+            }
+            if (action.equals(Settings.ACTION_ACCESSIBILITY_SETTINGS)) {
+                if (PowerMenuService.ready() || PowerMenuService.enableSelf(host))
+                    return true;
+                Intent target = intent(action);
+                if (!available(target)) return false;
+                host.startActivity(target);
                 return true;
             }
             if (action.startsWith("language:")) {
@@ -597,8 +611,10 @@ final class DeviceSettings {
             } else if (action.equals("toggle:homeOverride")) {
                 boolean next = !PowerMenuService.overrideEnabled(host);
                 PowerMenuService.setOverrideEnabled(host, next);
-                if (next && !PowerMenuService.ready()) {
-                    host.startActivity(intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                if (next && !PowerMenuService.ready()
+                        && !PowerMenuService.enableSelf(host)) {
+                    Intent target = intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    if (available(target)) host.startActivity(target);
                 }
             } else if (action.startsWith("toggle:")) {
                 String key = action.substring(7);

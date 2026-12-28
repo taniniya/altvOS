@@ -440,6 +440,12 @@ public final class LauncherActivity extends NativeActivity {
         return mouse;
     }
 
+    /** Settings-row toggle when the accessibility service is not up yet. */
+    public boolean toggleMouseFallback() {
+        mouse().toggle();
+        return true;
+    }
+
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         lastTouch = System.currentTimeMillis();
         if (saverOn && event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
@@ -449,7 +455,9 @@ public final class LauncherActivity extends NativeActivity {
         // Mic+OK toggles mouse mode; mic alone does nothing. When the
         // accessibility service is connected it intercepts keys first and
         // provides the system-wide cursor, so this is the fallback path.
-        if (!PowerMenuService.ready() && mouse().onKeyEvent(event)) return true;
+        if (PowerMenuService.ready()) {
+            if (mouse != null && mouse.isOn()) mouse.setOn(false);
+        } else if (mouse().onKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
     }
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {

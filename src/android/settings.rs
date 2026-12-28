@@ -333,6 +333,7 @@ impl State {
                 self.setting(ui, -1, 0);
             } else if row.action == "theme"
                 || row.action.starts_with("toggle:")
+                || row.action == "mouse:toggle"
                 || row.action.starts_with("wall:")
                 || row.action.starts_with("timeout:")
                 || row.action.starts_with("language:")

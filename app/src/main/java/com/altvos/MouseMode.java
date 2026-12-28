@@ -39,6 +39,7 @@ final class MouseMode {
     private int y = -1;
     private boolean on;
     private boolean micDown;
+    private boolean menuDown;
     private boolean okDown;
     private boolean comboFired;
     private boolean okConsumed;
@@ -89,14 +90,30 @@ final class MouseMode {
                 micDown = true;
             } else {
                 micDown = false;
-                if (comboFired && !okDown) comboFired = false;
+                if (comboFired && !okDown && !menuDown) comboFired = false;
             }
             return true; // mic alone does nothing
         }
 
+        if (code == KeyEvent.KEYCODE_MENU) {
+            if (down) {
+                if (okDown && !comboFired && event.getRepeatCount() == 0) {
+                    comboFired = true;
+                    menuDown = true;
+                    toggle();
+                    return true;
+                }
+                menuDown = true;
+                return false; // menu alone keeps its normal action
+            }
+            menuDown = false;
+            if (comboFired && !okDown && !micDown) comboFired = false;
+            return comboFired;
+        }
+
         if (isOkKey(code)) {
             if (down) {
-                if (micDown && !comboFired && event.getRepeatCount() == 0) {
+                if ((micDown || menuDown) && !comboFired && event.getRepeatCount() == 0) {
                     comboFired = true;
                     okDown = true;
                     okConsumed = true;
@@ -115,7 +132,7 @@ final class MouseMode {
             boolean wasCombo = comboFired;
             okDown = false;
             if (wasCombo) {
-                if (!micDown) comboFired = false;
+                if (!micDown && !menuDown) comboFired = false;
                 okConsumed = false;
                 return true;
             }

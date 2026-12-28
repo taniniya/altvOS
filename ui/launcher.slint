@@ -2015,12 +2015,21 @@ export component Launcher inherits Window {
             opacity: 1 - clamp((root.transition-progress - 0.06) / 0.39, 0, 1);
         }
     }
-    if !root.saver-on && root.message != "": Text {
-        y: root.unit * 0.5;
-        text: root.message;
-        color: white;
-        font-size: root.text-unit * 0.25;
-        horizontal-alignment: center;
+    if !root.saver-on && root.message != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - root.unit * 0.45;
+        width: msg-text.preferred-width + root.unit * 0.7;
+        height: msg-text.preferred-height + root.unit * 0.34;
+        background: #000000b8;
+        border-radius: self.height / 2;
+        msg-text := Text {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            text: root.message;
+            color: white;
+            font-size: root.text-unit * 0.25;
+            horizontal-alignment: center;
+        }
     }
     if !root.saver-on && (root.launching || root.closing) && !root.menu-transition && root.captured
         && ((!root.folder-open && root.hero >= 0 && root.hero < root.applications.length)

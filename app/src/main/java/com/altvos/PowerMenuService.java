@@ -7,7 +7,10 @@ import android.app.ActivityOptions;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ComponentName;
 import android.content.IntentFilter;
+import android.provider.Settings;
+import android.text.TextUtils;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Handler;
@@ -132,6 +135,48 @@ public final class PowerMenuService extends AccessibilityService {
     @Override public void onInterrupt() {}
 
     static boolean ready() { return connected != null; }
+
+    static boolean mouseOn() {
+        PowerMenuService service = connected;
+        return service != null && service.mouse != null && service.mouse.isOn();
+    }
+
+    static boolean toggleMouse() {
+        PowerMenuService service = connected;
+        if (service == null || service.mouse == null) return false;
+        service.mouse.toggle();
+        return true;
+    }
+
+    /**
+     * Enable this service directly via Settings.Secure. TV builds often
+     * have no accessibility settings activity at all (tank LineageOS 14.1:
+     * ACTION_ACCESSIBILITY_SETTINGS resolves to nothing), so opening that
+     * screen can never work there. Needs WRITE_SECURE_SETTINGS, granted
+     * once via adb (development permission); returns false without it.
+     */
+    static boolean enableSelf(Context context) {
+        if (ready()) return true;
+        try {
+            String self = new ComponentName(context, PowerMenuService.class)
+                    .flattenToString();
+            String current = Settings.Secure.getString(context.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (TextUtils.isEmpty(current)) {
+                Settings.Secure.putString(context.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, self);
+            } else if (!current.contains(self)) {
+                Settings.Secure.putString(context.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        current + ":" + self);
+            }
+            Settings.Secure.putInt(context.getContentResolver(),
+                    Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            return true;
+        } catch (RuntimeException | LinkageError denied) {
+            return false;
+        }
+    }
 
     static boolean overrideEnabled(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_ENABLED, false);
