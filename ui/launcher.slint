@@ -333,9 +333,10 @@ export component Launcher inherits Window {
     changed focused-index => { if root.focused-index >= 0 { root.cursor-click(); } }
     changed setting-index => { if root.settings-title != "" { root.cursor-click(); } }
     changed quick-index => { if root.quick >= 0 { root.cursor-click(); } }
-    // Right-side control widget: -1 = grid focus, 0..6 = widget item.
+    // Top control widget: -1 = grid focus, 0..5 = widget item.
+    // (Muse/AI assistant entry removed at the user's request.)
     property <int> widget-index: -1;
-    property <[int]> widget-items: [11, 3, 4, 5, 6, 7, 1];
+    property <[int]> widget-items: [3, 4, 5, 6, 7, 1];
     changed widget-index => { if root.widget-index >= 0 { root.cursor-click(); } }
     in property <image> basic-soft-wall;
     in property <bool> custom-wall:false;
@@ -908,7 +909,7 @@ export component Launcher inherits Window {
     in property <string> mic-status;
     callback feature-action(string);
     callback feature-tick();
-    Timer { running: root.active; interval: (root.mic-open || root.muse-open) ? 100ms : 700ms; triggered => { root.feature-tick(); } }
+    Timer { running: root.active; interval: 700ms; triggered => { root.feature-tick(); } }
     in property <[string]> control-labels;
     in property <[string]> quick-titles;
     Timer {
@@ -945,17 +946,6 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.saver-on { root.feature-action("saver-off"); return true; }
-            if root.mic-open {
-                if key==Key.Back || key==Key.Escape { root.feature-action("mic-close"); }
-                return true;
-            }
-            if root.muse-open {
-                if key==Key.Back || key==Key.Escape { root.feature-action("muse-close"); }
-                else if key==Key.Return && !repeat { root.feature-action("muse-listen"); }
-                else if key==Key.LeftArrow { root.feature-action("muse-type"); }
-                else if key==Key.RightArrow { root.feature-action("speaker-toggle"); }
-                return true;
-            }
             if root.launching {
                 if !root.submitted && (key == Key.Back || key == Key.Escape) {
                     if root.opening-menu { root.setting(-1, 0); }
@@ -1052,10 +1042,14 @@ export component Launcher inherits Window {
                 root.edit(false);return true;
             }
             if root.widget-index>=0 {
-                if key==Key.UpArrow { root.widget-index=max(0,root.widget-index - 1); return true; }
-                if key==Key.DownArrow { root.widget-index=min(root.widget-items.length - 1,root.widget-index + 1); return true; }
-                if key==Key.LeftArrow || key==Key.Back || key==Key.Escape { root.widget-index=-1; return true; }
-                if key==Key.RightArrow { return true; }
+                if key==Key.LeftArrow { root.widget-index=max(0,root.widget-index - 1); return true; }
+                if key==Key.RightArrow {
+                    if root.widget-index>=root.widget-items.length - 1 { root.widget-index=-1; }
+                    else { root.widget-index=root.widget-index + 1; }
+                    return true;
+                }
+                if key==Key.DownArrow || key==Key.Back || key==Key.Escape { root.widget-index=-1; return true; }
+                if key==Key.UpArrow { return true; }
                 if key==Key.Return && !repeat {
                     root.control(root.widget-items[root.widget-index]);
                     root.widget-index=-1;
@@ -1110,7 +1104,12 @@ export component Launcher inherits Window {
                 }
                 return true;
             }
-            if (key == Key.LeftArrow) { root.move-focus(-1, 0); return true; }
+            if (key == Key.LeftArrow) {
+                if root.profile-focused && !root.editing && !root.moving {
+                    root.widget-index=root.widget-items.length - 1; return true;
+                }
+                root.move-focus(-1, 0); return true;
+            }
             if (key == Key.RightArrow) {
                 if root.focused-index>=0 && mod(root.focused-index, root.columns)==root.columns - 1 && !root.moving && !root.editing {
                     root.widget-index=0; return true;
@@ -1183,30 +1182,6 @@ export component Launcher inherits Window {
     }
     if !root.glass-ready && root.basic-wall.width==0: Rectangle {
         background: @linear-gradient(137deg, root.tint, root.lower-tint);
-    }
-    if !root.saver-on && root.gear && root.shelf-visible: Image {
-        source:root.gear-art;
-        width:root.unit*2.5*root.expansion;height:self.width;
-        x:(root.width - self.width)/2;y:root.unit*3.27 - self.height/2;
-        opacity:root.fading ? 0 : 1;
-        animate opacity {duration:160ms;easing:ease-out;}
-    }
-    if !root.saver-on && !root.gear && root.shelf-visible && root.hero < root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width>0: Image {
-        source: root.applications[root.hero].icon;
-        width: root.unit*3.1*root.expansion;
-        height: root.unit*2.9*root.expansion;
-        x: (root.width - self.width)/2;
-        y: root.height*0.34 - self.height/2;
-        image-fit: contain;
-        opacity: root.fading ? 0.1 : 1;
-        animate opacity {duration: root.fading ? 0ms : 190ms;}
-    }
-    if !root.saver-on && !root.gear && root.shelf-visible && root.hero<root.applications.length && root.stories.length==0 && !root.pending && root.applications[root.hero].icon.width==0: Text {
-        text:root.applications[root.hero].title;
-        y:root.height*0.33;
-        width:root.width;
-        color:root.light-home ? #22232c : white;font-size:root.unit*0.60;
-        horizontal-alignment:center;
     }
     if !root.saver-on && root.offer-listings && root.shelf-visible && !root.profile-focused && !root.editing && !root.folder-open && !root.modal && root.panel<0: Text {
         text:root.copy-listings-hint;
@@ -1650,10 +1625,10 @@ export component Launcher inherits Window {
         property <length> closed-h: root.unit * root.clock-height;
         property <length> text-w: measure.preferred-width / 100px * closed-h;
         property <length> closed-text-x: closed-h * 0.12 + max(0px, (closed-w - closed-h * 1.14 - text-w) / 2);
-        property <color> closed-bg: root.profile-focused ? #fffffff2
+        property <color> closed-bg: root.profile-focused && root.widget-index<0 ? #fffffff2
             : root.light-home ? #ffffff6e
             : #464a528a;
-        property <color> closed-ink: root.profile-focused || root.light-home ? #202425 : #ffffffd9;
+        property <color> closed-ink: (root.profile-focused && root.widget-index<0) || root.light-home ? #202425 : #ffffffd9;
         x: root.width - self.width - root.unit*0.42;
         y: root.unit*(0.670 - pill-h / 2);
         height:root.unit*pill-h;
@@ -2199,134 +2174,43 @@ export component Launcher inherits Window {
                 triggered => { root.handle-key(btn.key, true); }
             }
         }
-        // Mic button: tap talks to Muse, long-press opens the mic test.
-        Rectangle {
-            x: root.unit*(0.18 + 2*1.36); y: root.unit*(0.72 + 2*1.28);
-            width: root.unit*1.24; height: root.unit*1.16;
-            border-radius: root.unit*0.24;
-            background: mtouch.pressed ? #5b7c99b3 : #3a4a5580;
-            // Drawn mic: capsule + arc + stem (no emoji glyph).
-            Rectangle {
-                x: (parent.width - root.unit*0.2)/2; y: root.unit*0.2;
-                width: root.unit*0.2; height: root.unit*0.38;
-                border-radius: self.width/2; background: white;
-            }
-            Rectangle {
-                x: (parent.width - root.unit*0.44)/2; y: root.unit*0.42;
-                width: root.unit*0.44; height: root.unit*0.3;
-                border-radius: self.width/2; border-width: root.unit*0.045;
-                border-color: white; background: transparent;
-            }
-            Rectangle {
-                x: (parent.width - root.unit*0.045)/2; y: root.unit*0.72;
-                width: root.unit*0.045; height: root.unit*0.14; background: white;
-            }
-            Text { text: "マイク"; color: white; font-size: root.unit*0.2;
-                y: parent.height - root.unit*0.32; width: parent.width;
-                horizontal-alignment: center; }
-            mtouch := TouchArea {
-                property <bool> long-fired;
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down { self.long-fired = false; }
-                    if event.kind == PointerEventKind.up && !self.long-fired {
-                        root.feature-action("mic-muse");
-                    }
-                }
-            }
-            Timer {
-                running: mtouch.pressed;
-                interval: 600ms;
-                triggered => {
-                    mtouch.long-fired = true;
-                    root.feature-action("mic-test");
-                }
-            }
-        }
     }
 
-    // Mic test panel: live level meter + peak.
-    if !root.saver-on && root.mic-open: Rectangle {
-        width: root.width; height: root.height; background: #00000066;
-        TouchArea { clicked => { root.feature-action("mic-close"); } }
-        Rectangle {
-            x: (root.width - self.width)/2; y: root.height*0.3;
-            width: root.unit*8.6; height: root.unit*3.4;
-            border-radius: root.unit*0.4; background: #141c22f2;
-            Text { text: "マイクテスト"; color: white; font-size: root.unit*0.42;
-                font-weight: 700; x: root.unit*0.5; y: root.unit*0.35; }
-            Text { text: root.mic-status; color: #ffffffa6;
-                font-size: root.unit*0.26; x: root.unit*0.5; y: root.unit*1.0; }
-            // Level bar with peak marker.
-            Rectangle {
-                x: root.unit*0.5; y: root.unit*1.55;
-                width: root.unit*7.6; height: root.unit*0.42;
-                border-radius: self.height/2; background: #3a4a5580;
-                Rectangle {
-                    x: 0; y: 0; height: parent.height;
-                    width: parent.width * clamp(root.mic-level, 0, 1);
-                    border-radius: self.height/2;
-                    background: root.mic-level > 0.85 ? #ff453a
-                        : root.mic-level > 0.6 ? #ffd60a : #30d158;
-                    animate width { duration: 90ms; }
-                }
-                Rectangle {
-                    x: parent.width * clamp(root.mic-peak, 0, 1) - root.unit*0.03;
-                    y: -root.unit*0.08; width: root.unit*0.06;
-                    height: parent.height + root.unit*0.16;
-                    border-radius: self.width/2; background: white;
-                }
-            }
-            for btn[i] in [
-                {label: "Museで話す", act: "mic-muse"},
-                {label: "閉じる", act: "mic-close"},
-            ]: Rectangle {
-                x: root.unit*(0.5 + i*3.9); y: root.unit*2.45;
-                width: root.unit*3.7; height: root.unit*0.66;
-                border-radius: self.height/2;
-                background: btouch.pressed ? #5b7c99b3 : #3a4a5580;
-                Text { text: btn.label; color: white; font-size: root.unit*0.26;
-                    horizontal-alignment: center; vertical-alignment: center; }
-                btouch := TouchArea {
-                    clicked => { root.feature-action(btn.act); }
-                }
-            }
-        }
-    }
-
-    // Right-side control widget: always on home, D-pad + touch operable.
-    if !root.saver-on && root.panel<0 && root.quick<0 && root.settings-title=="" && !root.muse-open && !root.mic-open && root.setup-page<0 && !root.modal: Rectangle {
-        x: root.width - root.unit*1.02; y: root.unit*1.55;
-        width: root.unit*0.74; height: root.unit*(0.24 + root.widget-items.length*0.72);
-        border-radius: root.unit*0.37;
+    // Top control widget: horizontal bar in the empty space at the top,
+    // D-pad + touch operable. Enter with Right at the grid's right edge or
+    // Left from the clock/profile pill; Left/Right move, OK runs, Down/Back exits.
+    if !root.saver-on && root.panel<0 && root.quick<0 && root.settings-title=="" && root.setup-page<0 && !root.modal && !root.folder-visible && !root.expanded: Rectangle {
+        x: root.unit*0.55; y: root.unit*0.40;
+        width: root.unit*(0.24 + root.widget-items.length*0.72); height: root.unit*0.74;
+        border-radius: self.height/2;
         background: root.lite-mode ? #101418b3 : #10141880;
         border-width: 1px; border-color: #ffffff2e;
         for item[i] in root.widget-items: Rectangle {
             property <bool> current: root.widget-index==i;
-            x: root.unit*0.09; y: root.unit*(0.12 + i*0.72);
+            x: root.unit*(0.12 + i*0.72); y: root.unit*0.09;
             width: root.unit*0.56; height: self.width; border-radius: self.width/2;
             background: current ? #fafaf8f5 : wtouch.pressed ? #ffffff33 : transparent;
             animate background { duration: 140ms; }
             Symbol {
-                action: item==11 ? 17 : item;
+                action: item;
                 ink: current ? #171917 : #ffffffe6;
                 x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
                 width: root.unit*0.32; height: self.width;
                 stroke-width: self.width*0.085; stroke-line-cap: round;
                 fill: item==5 ? self.ink : transparent;
             }
-            if current: Text {
-                text: root.control-labels[item];
-                x: -root.unit*2.2; width: root.unit*2.0;
-                height: parent.height; vertical-alignment: center;
-                horizontal-alignment: right;
-                color: white; font-size: root.unit*0.21; font-weight: 600;
-            }
             wtouch := TouchArea { clicked => { root.widget-index=i; root.control(item); root.widget-index=-1; } }
+        }
+        if root.widget-index>=0: Text {
+            text: root.control-labels[root.widget-items[root.widget-index]];
+            x: parent.width + root.unit*0.18; width: root.unit*2.4;
+            height: parent.height; vertical-alignment: center;
+            color: white; font-size: root.unit*0.24; font-weight: 600;
         }
     }
 
     // Music card: minimal, bottom-left, only with an active media session.
-    if root.media-has && !root.saver-on && root.settings-title=="" && root.quick<0 && !root.muse-open: Rectangle {
+    if root.media-has && !root.saver-on && root.settings-title=="" && root.quick<0: Rectangle {
         x: root.unit*0.55; y: root.height - root.unit*1.55;
         width: root.unit*4.6; height: root.unit*1.05;
         border-radius: root.unit*0.28; background: #141c22d9;
@@ -2359,106 +2243,6 @@ export component Launcher inherits Window {
                 stroke-line-join: round; stroke-line-cap: round;
             }
             ftouch := TouchArea { clicked => { root.feature-action(btn.act); } }
-        }
-    }
-    // Muse assistant overlay.
-    if !root.saver-on && root.muse-open: Rectangle {
-        width: root.width; height: root.height; background: #00000066;
-        TouchArea { clicked => { root.feature-action("muse-close"); } }
-        Rectangle {
-            x: (root.width - self.width)/2; y: root.height*0.16;
-            width: root.unit*8.6; height: root.unit*4.9;
-            border-radius: root.unit*0.4; background: #141c22f2;
-            Text { text: "Muse"; color: white; font-size: root.unit*0.42; font-weight: 700;
-                x: root.unit*0.5; y: root.unit*0.35; }
-            Rectangle {
-                x: root.unit*7.35; y: root.unit*0.32; width: root.unit*0.72; height: self.width;
-                border-radius: self.width/2;
-                background: root.muse-listening ? #ff453a : #3a4a5580;
-                // Drawn mic (no emoji glyph).
-                Rectangle {
-                    x: (parent.width - root.unit*0.18)/2; y: root.unit*0.14;
-                    width: root.unit*0.18; height: root.unit*0.32;
-                    border-radius: self.width/2; background: white;
-                }
-                Rectangle {
-                    x: (parent.width - root.unit*0.4)/2; y: root.unit*0.32;
-                    width: root.unit*0.4; height: root.unit*0.26;
-                    border-radius: self.width/2; border-width: root.unit*0.04;
-                    border-color: white; background: transparent;
-                }
-                Rectangle {
-                    x: (parent.width - root.unit*0.04)/2; y: root.unit*0.56;
-                    width: root.unit*0.04; height: root.unit*0.1; background: white;
-                }
-                TouchArea { clicked => { root.feature-action("muse-listen"); } }
-            }
-            if root.muse-user!="": Rectangle {
-                x: root.unit*2.6; y: root.unit*1.25; width: root.unit*5.5;
-                height: root.unit*0.85; border-radius: root.unit*0.3; background: #0a84ff;
-                Text { text: root.muse-user; color: white; font-size: root.unit*0.26;
-                    x: root.unit*0.3; width: parent.width - root.unit*0.6;
-                    height: parent.height; vertical-alignment: center; wrap: word-wrap; }
-            }
-            Rectangle {
-                x: root.unit*0.5; y: root.unit*2.35; width: root.unit*7.6;
-                height: root.unit*1.7; border-radius: root.unit*0.3; background: #ffffff1f;
-                Text { text: root.muse-listening ? "聞いてるよ…" : root.muse-reply;
-                    color: white; font-size: root.unit*0.28;
-                    x: root.unit*0.3; width: parent.width - root.unit*0.6;
-                    height: parent.height; vertical-alignment: center; wrap: word-wrap; }
-            }
-            Text { text: "OK: 話す　←: 入力　→: スピーカー　戻る: 閉じる";
-                color: #ffffff80; font-size: root.unit*0.2;
-                x: 0; width: parent.width; y: root.unit*4.35; horizontal-alignment: center; }
-            if root.speaker-status!="": Text { text: root.speaker-status;
-                color: #ffffffa6; font-size: root.unit*0.19;
-                x: 0; width: parent.width; y: root.unit*4.62; horizontal-alignment: center; }
-        }
-        // Muse avatar, bottom-right, breathing while talking.
-        Rectangle {
-            property <float> pulse: (root.muse-phase=="listening" || root.muse-phase=="speaking") ? 1 : 0;
-            animate pulse { duration: 700ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
-            x: root.width - root.unit*1.85; y: root.height - root.unit*2.25;
-            width: root.unit*1.25; height: root.unit*1.55;
-            Rectangle {
-                x: (parent.width - self.width)/2; y: 0;
-                width: root.unit*(1.08 + 0.1*parent.pulse + 0.12*clamp(root.muse-level,0,1));
-                height: self.width; border-radius: self.width/2;
-                background: #00a8ff33;
-                opacity: 0.35 + 0.65*parent.pulse;
-            }
-            Rectangle {
-                x: (parent.width - self.width)/2; y: root.unit*0.08;
-                width: root.unit*1.0; height: self.width;
-                border-radius: self.width/2; clip: true;
-                border-width: root.unit*0.035; border-color: #7dd7ff;
-                background: #100e12;
-                Image { source: @image-url("muse-avatar.png");
-                    width: parent.width; height: parent.height; image-fit: cover; }
-            }
-            Text { text: "Muse"; color: white; font-size: root.unit*0.24; font-weight: 600;
-                x: 0; width: parent.width; y: root.unit*1.18; horizontal-alignment: center; }
-        }
-        // Fire TV / Alexa style blue line along the bottom edge: glows and
-        // swells with the voice phase (and mic level when available).
-        Rectangle {
-            property <float> pulse: (root.muse-phase=="listening" || root.muse-phase=="speaking") ? 1 : 0;
-            animate pulse { duration: 650ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
-            property <float> energy: root.muse-phase=="idle" ? 0.25
-                : root.muse-phase=="connecting" || root.muse-phase=="thinking" ? 0.55
-                : 0.75 + 0.25*self.pulse + 0.35*clamp(root.muse-level,0,1);
-            x: 0; width: root.width;
-            height: root.unit*(0.1 + 0.34*self.energy);
-            y: root.height - self.height;
-            opacity: 0.35 + 0.65*min(1, self.energy);
-            background: @linear-gradient(90deg, transparent 0%, #0066ff 18%, #00c8ff 50%, #0066ff 82%, transparent 100%);
-            animate height { duration: 120ms; easing: ease-out; }
-        }
-        Rectangle {
-            x: 0; width: root.width; height: root.unit*0.055;
-            y: root.height - self.height;
-            background: @linear-gradient(90deg, transparent 0%, #7dd7ff 50%, transparent 100%);
         }
     }
     // Screensaver: wallpaper + clock (+ date) only. All chrome above is

@@ -391,6 +391,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "フォルダを解除");
         put(m, "folder.default_name", "新規フォルダ");
         put(m, "menu.hide", "非表示にする");
+        put(m, "menu.uninstall", "アンインストール");
         put(m, "menu.restore", "戻す");
         put(m, "menu.no_hidden", "非表示のアプリはありません");
         put(m, "hint.volume", "左右で音量を変更");
@@ -801,6 +802,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "Remove Folder");
         put(m, "folder.default_name", "New Folder");
         put(m, "menu.hide", "Hide");
+        put(m, "menu.uninstall", "Uninstall");
         put(m, "menu.restore", "Restore");
         put(m, "menu.no_hidden", "No hidden apps");
         put(m, "hint.volume", "左右で音量を変更");
@@ -1210,6 +1212,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "Убрать папку");
         put(m, "folder.default_name", "Новая папка");
         put(m, "menu.hide", "Скрыть");
+        put(m, "menu.uninstall", "Удалить");
         put(m, "menu.restore", "Вернуть");
         put(m, "menu.no_hidden", "Нет скрытых приложений");
         put(m, "hint.volume", "Громкость меняется стрелками влево и вправо");
@@ -1619,6 +1622,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "Remove Folder");
         put(m, "folder.default_name", "New Folder");
         put(m, "menu.hide", "Hide");
+        put(m, "menu.uninstall", "Uninstall");
         put(m, "menu.restore", "Restore");
         put(m, "menu.no_hidden", "No hidden apps");
         put(m, "hint.volume", "Use Left and Right to change volume");
@@ -2028,6 +2032,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "移除文件夹");
         put(m, "folder.default_name", "新建文件夹");
         put(m, "menu.hide", "隐藏");
+        put(m, "menu.uninstall", "卸载");
         put(m, "menu.restore", "恢复");
         put(m, "menu.no_hidden", "没有隐藏的应用");
         put(m, "hint.volume", "用左右方向键调节音量");
@@ -2437,6 +2442,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "移除檔案夾");
         put(m, "folder.default_name", "新增檔案夾");
         put(m, "menu.hide", "隱藏");
+        put(m, "menu.uninstall", "解除安裝");
         put(m, "menu.restore", "還原");
         put(m, "menu.no_hidden", "沒有隱藏的應用程式");
         put(m, "hint.volume", "用左右方向鍵調整音量");
@@ -2846,6 +2852,7 @@ private static HashMap<String, String> ja() {
         put(m, "menu.ungroup_folder", "إزالة المجلد");
         put(m, "folder.default_name", "مجلد جديد");
         put(m, "menu.hide", "إخفاء");
+        put(m, "menu.uninstall", "إلغاء التثبيت");
         put(m, "menu.restore", "استعادة");
         put(m, "menu.no_hidden", "لا توجد تطبيقات مخفية");
         put(m, "hint.volume", "استخدم السهمين لليسار ولليمين لتغيير مستوى الصوت");

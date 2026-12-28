@@ -516,8 +516,6 @@ final class DeviceSettings {
                 add(t("settings.setup"), "altvOS", "setup");
                 header(t("section.maintenance"));
                 page(t("settings.updates"), "updates");
-                add(t("settings.muse_pair"), host.museGadget().settingsValue(), "muse:pair");
-                add(t("settings.mic_test"), "", "mic:test");
                 system(t("settings.security"), Settings.ACTION_SECURITY_SETTINGS);
                 system(t("settings.developer"), Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
                 system(t("settings.slimbox"), "vendor");

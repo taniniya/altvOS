@@ -58,6 +58,7 @@ enum MenuAction {
     MoveToHome,
     MoveToNewFolder,
     MoveToFolder(u64),
+    Uninstall,
 }
 
 struct MenuState {
@@ -294,6 +295,22 @@ impl Android {
             Ok(env.get_string(&value)?.into())
         })
         .unwrap_or_else(|_| self.text("settings"))
+    }
+
+    pub(super) fn can_uninstall(&self, package: &str) -> bool {
+        self.call(|env, a| {
+            let pkg = env.new_string(package)?;
+            env.call_method(a, "canUninstall", "(Ljava/lang/String;)Z",
+                &[JValue::Object(&pkg)])?.z()
+        }).unwrap_or(false)
+    }
+
+    pub(super) fn uninstall_app(&self, package: &str) {
+        let _ = self.call(|env, a| {
+            let pkg = env.new_string(package)?;
+            env.call_method(a, "uninstallApp", "(Ljava/lang/String;)Z",
+                &[JValue::Object(&pkg)])?.z()
+        });
     }
 
     pub(super) fn apply_copy(&self, ui: &Launcher) {
@@ -1294,6 +1311,15 @@ impl State {
                         destructive: true,
                     });
                     actions.push(MenuAction::Hide);
+                    if self.android.can_uninstall(&app.package) {
+                        items.push(MenuEntry {
+                            label: self.android.text("menu.uninstall").into(),
+                            submenu: false,
+                            icon: 8,
+                            destructive: true,
+                        });
+                        actions.push(MenuAction::Uninstall);
+                    }
                 }
                 MenuTarget::HomeFolder(fid) => {
                     let Some(folder) = self.layout.folder_by_id(fid) else {
@@ -1382,6 +1408,15 @@ impl State {
                         destructive: true,
                     });
                     actions.push(MenuAction::Hide);
+                    if self.android.can_uninstall(&app.package) {
+                        items.push(MenuEntry {
+                            label: self.android.text("menu.uninstall").into(),
+                            submenu: false,
+                            icon: 8,
+                            destructive: true,
+                        });
+                        actions.push(MenuAction::Uninstall);
+                    }
                 }
             }
         }
@@ -1483,6 +1518,28 @@ impl State {
                 } => self.hide_in_folder(ui, folder_id, app_index),
                 MenuTarget::HomeFolder(_) => (),
             },
+            MenuAction::Uninstall => {
+                let package = match target {
+                    MenuTarget::HomeApp(slot) => self
+                        .layout
+                        .entries
+                        .get(slot)
+                        .and_then(Entry::as_app)
+                        .map(|app| app.package.clone()),
+                    MenuTarget::FolderApp {
+                        folder_id,
+                        app_index,
+                    } => self
+                        .layout
+                        .folder_by_id(folder_id)
+                        .and_then(|f| f.apps.get(app_index))
+                        .map(|app| app.package.clone()),
+                    MenuTarget::HomeFolder(_) => None,
+                };
+                if let Some(package) = package {
+                    self.android.uninstall_app(&package);
+                }
+            }
             MenuAction::RenameFolder(fid) => self.prompt_rename_folder(ui, fid),
             MenuAction::UngroupFolder(fid) => {
                 if let Some(slot) = self.layout.ungroup_folder(fid, COLUMNS) {
@@ -3131,13 +3188,6 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     s.sync_focus(&ui);
                 } else if i == 1 {
                     s.open_settings(&ui, false);
-                } else if i == 11 {
-                    ui.set_panel(-1);
-                    let _ = s.android.call(|env, a| {
-                        let action = env.new_string("muse-open")?;
-                        env.call_method(a, "featureAction", "(Ljava/lang/String;)V",
-                            &[JValue::Object(&action)])?.v()
-                    });
                 } else if (2..=10).contains(&i) {
                     ui.set_panel(i);
                     if i == 4 {

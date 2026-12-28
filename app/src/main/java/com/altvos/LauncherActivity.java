@@ -89,6 +89,31 @@ public final class LauncherActivity extends NativeActivity {
 
     public void enterWifi() { quick.enterWifi(); }
 
+    /** True for user-installed apps that the system uninstaller can remove. */
+    public boolean canUninstall(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) return false;
+        try {
+            android.content.pm.ApplicationInfo info =
+                    getPackageManager().getApplicationInfo(pkg, 0);
+            return (info.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Opens the standard system uninstall confirmation dialog. */
+    public boolean uninstallApp(String pkg) {
+        if (!canUninstall(pkg)) return false;
+        try {
+            Intent intent = new Intent(Intent.ACTION_DELETE,
+                    android.net.Uri.parse("package:" + pkg));
+            startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == SetupAssistant.REQUEST) setup.result();
@@ -380,8 +405,6 @@ public final class LauncherActivity extends NativeActivity {
                 || code == android.view.KeyEvent.KEYCODE_SEARCH
                 || code == android.view.KeyEvent.KEYCODE_ASSIST)) {
             saverOn = false;
-            assistant().open();
-            assistant().startListening();
             return true;
         }
         if (saverOn && event.getAction() == android.view.KeyEvent.ACTION_DOWN) {

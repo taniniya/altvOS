@@ -92,7 +92,7 @@ export component Controls inherits Rectangle {
     }
     TouchArea {}
     for label[i] in root.labels: Rectangle {
-        visible: !(root.hide-header && i < 3) && i != root.hidden-item;
+        visible: !(root.hide-header && i < 3) && i != root.hidden-item && i != 11;
         property <bool> current:root.selected==i;
         property <bool> is-circle:i<3 || i>=8;
         property <color> ink:current ? #171917 : #ffffffe0;
@@ -149,7 +149,7 @@ export component Controls inherits Rectangle {
         }
         TouchArea {clicked=>{root.choose(i);}}
     }
-        if root.selected>=8 && root.selected<12: Text {
+        if root.selected>=8 && root.selected<11: Text {
         text:root.selected==10 && root.compact ? "HDMI" : root.selected==10 && root.parental ? root.parental-label : root.labels[root.selected];
         x:root.edge;width:root.u*3.59;y:root.u*4.76;
         horizontal-alignment:center;color:white;font-size:root.u*0.19;

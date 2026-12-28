@@ -339,7 +339,7 @@ impl Optics {
                     .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
                     .unwrap_or((3., 0.));
                 for (i, r) in lenses.iter().enumerate() {
-                    if (quick && i >= count) || (!quick && (i < 3 || (i == 12 && focus < 8))) {
+                    if (quick && i >= count) || (!quick && (i < 3 || i == 11 || (i == 12 && focus < 8))) {
                         continue;
                     }
                     gl.viewport(

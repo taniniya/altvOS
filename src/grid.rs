@@ -154,8 +154,8 @@ pub(crate) fn panel_move(current: i32, dx: i32, dy: i32) -> i32 {
         [6, 7, 5, 10],
         [8, 9, 6, 12],
         [8, 10, 6, 12],
-        [9, 11, 7, 12],
-        [10, 11, 7, 12],
+        [9, 10, 7, 12],
+        [10, 10, 7, 12],
         [12, 12, 8, 12],
     ];
     let direction = match (dx, dy) {
@@ -181,5 +181,5 @@ fn all_controls_reachable() {
         }
         i += 1;
     }
-    assert_eq!(seen.len(), 13);
+    assert_eq!(seen.len(), 12);
 }
