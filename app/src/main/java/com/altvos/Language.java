@@ -232,6 +232,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.motion", "アイコンの動き");
         put(m, "settings.clock", "ホーム画面の時計");
         put(m, "settings.home_override", "ホームボタンを上書き");
+        put(m, "settings.mouse_mode", "マウスモード（マイク+決定）");
         put(m, "settings.home_override_service", "サービスを有効化");
         put(m, "settings.local_photo", "ローカルのプロフィール写真");
         put(m, "settings.profile_photo", "Google アカウントの写真");
@@ -643,6 +644,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.motion", "アイコンの動き");
         put(m, "settings.clock", "ホーム画面の時計");
         put(m, "settings.home_override", "ホームボタンを上書き");
+        put(m, "settings.mouse_mode", "マウスモード（マイク+決定）");
         put(m, "settings.home_override_service", "サービスを有効化");
         put(m, "settings.local_photo", "ローカルのプロフィール写真");
         put(m, "settings.profile_photo", "Google アカウントの写真");
@@ -1089,6 +1091,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.default_apps", "Приложения по умолчанию");
         put(m, "settings.home", "Домашний экран");
         put(m, "settings.home_override", "Перехват кнопки «Домой»");
+        put(m, "settings.mouse_mode", "Режим мыши (микрофон + OK)");
         put(m, "settings.home_override_service", "Нужна служба");
         put(m, "settings.setup", "Мастер первоначальной настройки");
         put(m, "settings.auto_updates", "Автопроверка обновлений altvOS");
@@ -1499,6 +1502,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.default_apps", "Default Apps");
         put(m, "settings.home", "Home Screen");
         put(m, "settings.home_override", "Override Home Button");
+        put(m, "settings.mouse_mode", "Mouse Mode (Mic + OK)");
         put(m, "settings.home_override_service", "Enable Service");
         put(m, "settings.setup", "Setup Assistant");
         put(m, "settings.auto_updates", "Automatically Check for altvOS Updates");
@@ -1909,6 +1913,7 @@ private static HashMap<String, String> ja() {
         put(m, "settings.default_apps", "默认应用");
         put(m, "settings.home", "主屏幕");
         put(m, "settings.home_override", "接管主页键");
+        put(m, "settings.mouse_mode", "鼠标模式（麦克风 + 确定）");
         put(m, "settings.home_override_service", "需要开启服务");
         put(m, "settings.setup", "初始设置助理");
         put(m, "settings.auto_updates", "自动检查 altvOS 更新");

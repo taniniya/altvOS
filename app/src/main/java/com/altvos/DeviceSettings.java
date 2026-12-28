@@ -479,6 +479,9 @@ final class DeviceSettings {
                         !override ? t("off")
                                 : PowerMenuService.ready() ? t("on") : t("settings.home_override_service"),
                         "toggle:homeOverride");
+                add(t("settings.mouse_mode"),
+                        PowerMenuService.ready() ? t("on") : t("settings.home_override_service"),
+                        "mouse:accessibility");
                 system(t("settings.hdmi_cec"), "vendor");
                 system(t("settings.bluetooth"), Settings.ACTION_BLUETOOTH_SETTINGS);
                 system(t("settings.hard_keyboard"), Settings.ACTION_HARD_KEYBOARD_SETTINGS);
@@ -578,6 +581,10 @@ final class DeviceSettings {
             if (action.equals("speaker:toggle")) { host.toggleSpeaker(); return true; }
             if (action.equals("muse:pair")) { host.museGadget().promptPairing(); return true; }
             if (action.equals("mic:test")) { host.micTest().open(); return true; }
+            if (action.equals("mouse:accessibility")) {
+                host.startActivity(intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                return true;
+            }
             if (action.startsWith("language:")) {
                 Language.choose(action.substring(9), Locale.getDefault());
                 prefs.edit().putString("language", Language.preference()).apply();

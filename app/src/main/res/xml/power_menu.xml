@@ -2,4 +2,5 @@
     android:description="@string/power_description"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:canRetrieveWindowContent="false"
-    android:canPerformGestures="false" />
+    android:canPerformGestures="true"
+    android:canRequestFilterKeyEvents="true" />

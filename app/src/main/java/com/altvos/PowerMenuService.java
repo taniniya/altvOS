@@ -13,7 +13,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.graphics.Path;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.accessibilityservice.GestureDescription;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -31,6 +36,9 @@ public final class PowerMenuService extends AccessibilityService {
     private volatile Set<String> targetActivities = Collections.emptySet();
     private long lastWindowRedirect;
     private boolean receiverRegistered;
+    private MouseMode mouse;
+    private WindowManager windowManager;
+    private boolean cursorAttached;
 
     private final BroadcastReceiver homeKeyReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -46,10 +54,51 @@ public final class PowerMenuService extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         connected = this;
+        mouse = new MouseMode(this, new MouseMode.Host() {
+            @Override public void attachCursor(View cursor, int x, int y) {
+                windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (windowManager == null || cursorAttached) return;
+                try {
+                    windowManager.addView(cursor, MouseMode.overlayParams(x, y));
+                    cursorAttached = true;
+                } catch (RuntimeException ignored) { }
+            }
+            @Override public void moveCursor(View cursor, int x, int y) {
+                if (windowManager == null || !cursorAttached) return;
+                try {
+                    WindowManager.LayoutParams p =
+                            (WindowManager.LayoutParams) cursor.getLayoutParams();
+                    p.x = x; p.y = y;
+                    windowManager.updateViewLayout(cursor, p);
+                } catch (RuntimeException ignored) { }
+            }
+            @Override public void detachCursor(View cursor) {
+                if (windowManager == null || !cursorAttached) return;
+                try { windowManager.removeView(cursor); } catch (RuntimeException ignored) { }
+                cursorAttached = false;
+            }
+            @Override public void click(int x, int y, boolean longPress) {
+                Path path = new Path();
+                path.moveTo(x, y);
+                GestureDescription gesture = new GestureDescription.Builder()
+                        .addStroke(new GestureDescription.StrokeDescription(
+                                path, 0, longPress ? 600 : 60))
+                        .build();
+                dispatchGesture(gesture, null, null);
+            }
+            @Override public int[] screenSize() { return MouseMode.realScreenSize(PowerMenuService.this); }
+        });
         configure();
     }
 
+    @Override protected boolean onKeyEvent(KeyEvent event) {
+        MouseMode m = mouse;
+        if (m != null && m.onKeyEvent(event)) return true;
+        return super.onKeyEvent(event);
+    }
+
     @Override public boolean onUnbind(Intent intent) {
+        if (mouse != null) mouse.setOn(false);
         if (connected == this) connected = null;
         main.removeCallbacks(launchHome);
         unregisterHomeKeyReceiver();
@@ -57,6 +106,7 @@ public final class PowerMenuService extends AccessibilityService {
     }
 
     @Override public void onDestroy() {
+        if (mouse != null) mouse.setOn(false);
         if (connected == this) connected = null;
         main.removeCallbacks(launchHome);
         unregisterHomeKeyReceiver();
@@ -167,7 +217,9 @@ public final class PowerMenuService extends AccessibilityService {
         AccessibilityServiceInfo info = getServiceInfo();
         if (info == null) info = new AccessibilityServiceInfo();
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
-        info.flags = AccessibilityServiceInfo.DEFAULT;
+        // Always filter keys so mic+OK can toggle mouse mode system-wide.
+        info.flags = AccessibilityServiceInfo.DEFAULT
+                | AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
         if (override) {
             info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.packageNames = targetPackages.toArray(new String[0]);

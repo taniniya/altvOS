@@ -397,20 +397,59 @@ public final class LauncherActivity extends NativeActivity {
         }
     }
 
+    private MouseMode mouse;
+
+    private MouseMode mouse() {
+        if (mouse == null) {
+            mouse = new MouseMode(this, new MouseMode.Host() {
+                @Override public void attachCursor(android.view.View cursor, int x, int y) {
+                    if (cursor.getParent() == null) {
+                        addContentView(cursor, new android.widget.FrameLayout.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
+                    cursor.setX(x); cursor.setY(y);
+                    cursor.bringToFront();
+                }
+                @Override public void moveCursor(android.view.View cursor, int x, int y) {
+                    cursor.setX(x); cursor.setY(y);
+                }
+                @Override public void detachCursor(android.view.View cursor) {
+                    if (cursor.getParent() instanceof android.view.ViewGroup)
+                        ((android.view.ViewGroup) cursor.getParent()).removeView(cursor);
+                }
+                @Override public void click(int x, int y, boolean longPress) {
+                    long now = android.os.SystemClock.uptimeMillis();
+                    dispatchTouchEvent(android.view.MotionEvent.obtain(now, now,
+                            android.view.MotionEvent.ACTION_DOWN, x, y, 0));
+                    Runnable up = () -> dispatchTouchEvent(android.view.MotionEvent.obtain(
+                            now, android.os.SystemClock.uptimeMillis(),
+                            android.view.MotionEvent.ACTION_UP, x, y, 0));
+                    if (longPress) new android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed(up, 550);
+                    else up.run();
+                }
+                @Override public int[] screenSize() {
+                    android.view.View decor = getWindow().getDecorView();
+                    if (decor.getWidth() > 0)
+                        return new int[]{decor.getWidth(), decor.getHeight()};
+                    return MouseMode.realScreenSize(LauncherActivity.this);
+                }
+            });
+        }
+        return mouse;
+    }
+
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         lastTouch = System.currentTimeMillis();
-        int code = event.getKeyCode();
-        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
-                && (code == android.view.KeyEvent.KEYCODE_VOICE_ASSIST
-                || code == android.view.KeyEvent.KEYCODE_SEARCH
-                || code == android.view.KeyEvent.KEYCODE_ASSIST)) {
-            saverOn = false;
-            return true;
-        }
         if (saverOn && event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             saverOn = false;
             return true;
         }
+        // Mic+OK toggles mouse mode; mic alone does nothing. When the
+        // accessibility service is connected it intercepts keys first and
+        // provides the system-wide cursor, so this is the fallback path.
+        if (!PowerMenuService.ready() && mouse().onKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
     }
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
