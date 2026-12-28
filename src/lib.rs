@@ -1,6 +1,9 @@
 #[cfg(any(target_os = "android", test))]
 mod grid;
 
+#[cfg(any(target_os = "android", test))]
+mod folders;
+
 #[cfg(target_os = "android")]
 mod android;
 
@@ -10,7 +13,7 @@ mod corners;
 #[cfg(any(target_os = "android", test))]
 mod window;
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(test)]
 mod visibility;
 
 // API 25 shims for locale-aware parsers used by NDK 27 libc++ (API 26+).

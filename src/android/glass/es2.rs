@@ -1,5 +1,7 @@
 mod panel;
+mod popover;
 pub(super) use panel::Panel;
+pub(super) use popover::Popover;
 // GLES 2 only. The window and the Control Centre continue to belong to Skia.
 use super::*;
 use std::ffi::c_void;
@@ -7,6 +9,10 @@ use std::ffi::c_void;
 const VERTEX: &str = include_str!("../../../ui/dock-es2.vert");
 const LENS: &str = include_str!("../../../ui/dock-es2.frag");
 const DUMMY_ART: [u8; 4] = [0, 0, 0, 255];
+// Match the ES3 vertical sampling grid for the long top and bottom highlights.
+// The narrower target bounds fill cost and working memory on Mali-470.
+const DOCK_W: i32 = 1088;
+const DOCK_H: i32 = super::HEIGHT;
 
 // GLES 2 has no core VAOs. Save Skia's pointer (possibly a client address,
 // not just a VBO offset). glow's pointer setter only accepts i32 offsets.
@@ -25,37 +31,79 @@ unsafe extern "C" {
 }
 
 pub(super) struct Dock {
-    lens: glow::Program,
+    base: DockProgram,
+    clear: Option<DockProgram>,
+    soft: Option<DockProgram>,
     triangle: glow::Buffer,
     target: glow::Framebuffer,
     output: glow::Texture,
     art: glow::Texture,
-    panel: glow::UniformLocation,
-    tint: glow::UniformLocation,
-    lower: glow::UniformLocation,
-    crop: glow::UniformLocation,
-    layer: glow::UniformLocation,
-    dim_color: Option<glow::UniformLocation>,
     last: Option<(Scene, f32)>,
+}
+
+struct DockProgram {
+    shader: glow::Program,
+    panel: glow::UniformLocation,
+    wall_dim: glow::UniformLocation,
+    crop: glow::UniformLocation,
+    // The wallpaper variants compile out unused uniforms and samplers.
+    scene: Option<glow::UniformLocation>,
+    entrance: Option<glow::UniformLocation>,
+    lower: Option<glow::UniformLocation>,
+    layer: Option<glow::UniformLocation>,
+    dim_color: Option<glow::UniformLocation>,
+}
+
+impl DockProgram {
+    fn new(gl: &Context, source: &str) -> Result<Self, String> {
+        let shader = link_program(gl, VERTEX, source)?;
+        unsafe {
+            let loc = |name| gl.get_uniform_location(shader, name);
+            let (Some(panel), Some(crop), Some(wall_dim)) =
+                (loc("panel"), loc("crop"), loc("wallDim"))
+            else {
+                gl.delete_program(shader);
+                return Err("Missing Dock uniform".into());
+            };
+            if let Some(soft) = loc("softArtwork") {
+                let previous = gl.get_parameter_program(glow::CURRENT_PROGRAM);
+                gl.use_program(Some(shader));
+                gl.uniform_1_i32(Some(&soft), 1);
+                gl.use_program(previous);
+            }
+            Ok(Self {
+                shader,
+                panel,
+                crop,
+                wall_dim,
+                scene: loc("scene"),
+                entrance: loc("entrance"),
+                lower: loc("lower"),
+                layer: loc("layer"),
+                dim_color: loc("dimColor"),
+            })
+        }
+    }
+
+    fn variant(gl: &Context, source: &str, name: &str) -> Option<Self> {
+        let source = source.replacen("#version 100", &format!("#version 100\n#define {name}"), 1);
+        Self::new(gl, &source)
+            .inspect_err(|err| eprintln!("Dock {name} unavailable: {err}"))
+            .ok()
+    }
 }
 
 impl Dock {
     pub(super) fn new(gl: &Context) -> Result<Self, String> {
         unsafe {
-            let lens = link_program(gl, VERTEX, LENS)?;
+            let source = LENS.replace(
+                r#"#include "glass.frag""#,
+                include_str!("../../../ui/glass.frag"),
+            );
             let mut buffer = None;
             let mut framebuffer = None;
             let mut textures = Vec::new();
             let result = (|| {
-                let loc = |program, name| {
-                    gl.get_uniform_location(program, name)
-                        .ok_or_else(|| format!("Missing Dock uniform {name}"))
-                };
-                let artwork = loc(lens, "artwork")?;
-                let previous = gl.get_parameter_program(glow::CURRENT_PROGRAM);
-                gl.use_program(Some(lens));
-                gl.uniform_1_i32(Some(&artwork), 1);
-                gl.use_program(previous);
                 let triangle = make_triangle(gl)?;
                 buffer = Some(triangle);
                 let target = gl.create_framebuffer()?;
@@ -65,20 +113,16 @@ impl Dock {
                     textures.push(tex);
                     Ok::<_, String>(tex)
                 };
-                let output = allocate(WIDTH, HEIGHT, None)?;
+                let output = allocate(DOCK_W, DOCK_H, None)?;
                 let art = allocate(1, 1, Some(&DUMMY_ART))?;
                 Ok(Self {
-                    lens,
+                    base: DockProgram::new(gl, &source)?,
+                    clear: DockProgram::variant(gl, &source, "DOCK_CLEAR"),
+                    soft: DockProgram::variant(gl, &source, "DOCK_SOFT"),
                     triangle,
                     target,
                     output,
                     art,
-                    panel: loc(lens, "panel")?,
-                    tint: loc(lens, "tint")?,
-                    lower: loc(lens, "lower")?,
-                    crop: loc(lens, "crop")?,
-                    layer: loc(lens, "layer")?,
-                    dim_color: gl.get_uniform_location(lens, "dimColor"),
                     last: None,
                 })
             })();
@@ -92,7 +136,6 @@ impl Dock {
                 if let Some(f) = framebuffer {
                     gl.delete_framebuffer(f);
                 }
-                gl.delete_program(lens);
             }
             result
         }
@@ -105,7 +148,10 @@ impl Dock {
             }
             gl.delete_framebuffer(self.target);
             gl.delete_buffer(self.triangle);
-            gl.delete_program(self.lens);
+            gl.delete_program(self.base.shader);
+            for program in [self.clear, self.soft].into_iter().flatten() {
+                gl.delete_program(program.shader);
+            }
         }
     }
 
@@ -117,6 +163,12 @@ impl Dock {
         }
         scene.wall = wall.revision;
         scene.wall_dim = ui.get_wall_dim();
+        // The shared shader uses scene.a for artwork opacity. Keep hidden brand
+        // tint changes out of the cache key while a wallpaper fills the Dock.
+        if scene.wall > 0 {
+            scene.tint_art = [0., 0., 0., 1.];
+            scene.lower = [0.; 3];
+        }
         let focus = ui.get_glint();
         if self.last == Some((scene, focus)) {
             return Ok(());
@@ -130,7 +182,7 @@ impl Dock {
                 ui.set_es2_dock(
                     BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
                         self.output.0,
-                        [WIDTH as u32, HEIGHT as u32].into(),
+                        [DOCK_W as u32, DOCK_H as u32].into(),
                     )
                     .build(),
                 );
@@ -143,7 +195,20 @@ impl Dock {
     fn draw(&self, wall: &BasicWall, s: Scene, focus: f32) -> Result<(), String> {
         let gl = &wall.gl;
         let aspect = s.size[0] as f32 / s.size[1] as f32;
-        let x = s.height / aspect;
+        let panel_aspect = s.width / (s.height / aspect);
+        let program = if s.wall > 0 && s.entrance == 1. {
+            // Both soft texture blends in glass.frag are complete at 0.70.
+            if s.dimming == 0. {
+                self.clear.as_ref()
+            } else if s.dimming >= 0.70 {
+                self.soft.as_ref()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        .unwrap_or(&self.base);
         unsafe {
             if self.last.is_none() {
                 gl.framebuffer_texture_2d(
@@ -157,10 +222,17 @@ impl Dock {
                     return Err(String::from("Incomplete Dock framebuffer"));
                 }
             }
-            gl.viewport(0, 0, WIDTH, HEIGHT);
-            gl.use_program(Some(self.lens));
+            gl.viewport(0, 0, DOCK_W, DOCK_H);
+            gl.use_program(Some(program.shader));
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.art));
+            gl.bind_texture(
+                glow::TEXTURE_2D,
+                if s.wall > 0 {
+                    wall.soft_texture.or(wall.texture)
+                } else {
+                    Some(self.art)
+                },
+            );
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(
                 glow::TEXTURE_2D,
@@ -170,27 +242,58 @@ impl Dock {
                     Some(self.art)
                 },
             );
-            gl.uniform_4_f32_slice(Some(&self.tint), &s.tint_art);
-            gl.uniform_3_f32_slice(Some(&self.lower), &s.lower);
+            gl.uniform_4_f32_slice(program.scene.as_ref(), &s.tint_art);
+            gl.uniform_1_f32(program.entrance.as_ref(), s.entrance);
+            gl.uniform_1_f32(Some(&program.wall_dim), s.wall_dim);
+            gl.uniform_3_f32_slice(program.lower.as_ref(), &s.lower);
             gl.uniform_4_f32(
-                Some(&self.crop),
+                Some(&program.crop),
                 (1. - s.width) * 0.5,
                 s.top,
                 s.width,
                 s.height,
             );
-            gl.uniform_4_f32(
-                Some(&self.layer),
-                0.76 + 0.24 * s.entrance,
-                if s.wall > 0 { 1. - s.wall_dim } else { -1. },
-                s.dimming,
-                aspect,
-            );
-            gl.uniform_4_f32(Some(&self.panel), s.width / x, focus, s.dimming, s.top);
-            gl.uniform_3_f32_slice(self.dim_color.as_ref(), &s.dim_color());
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.uniform_2_f32(program.layer.as_ref(), s.dimming, s.dimming);
+            gl.uniform_4_f32(Some(&program.panel), panel_aspect, focus, s.dimming, s.top);
+            gl.uniform_3_f32_slice(program.dim_color.as_ref(), &s.dim_color());
+            if self.last.is_some_and(|(previous, _)| previous == s) {
+                draw_rim(gl, panel_aspect);
+            } else {
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
         }
         Ok(())
+    }
+}
+
+// Only the specular rim depends on glint. Preserve the interior in the retained
+// texture using dockGlass's early-return rectangle, inset by one pixel for UV
+// rounding. render_pass disables scissoring and restores its enable flag.
+fn draw_rim(gl: &Context, aspect: f32) {
+    const RADIUS: f32 = (184. * 0.24 + 23.) / 230.;
+    const BEVEL: f32 = 0.19;
+    let (w, h) = (DOCK_W, DOCK_H);
+    let x = (w as f32 * RADIUS / aspect).ceil() as i32 + 1;
+    let y = (h as f32 * BEVEL).ceil() as i32 + 1;
+    unsafe {
+        if x >= w / 2 || y >= h / 2 {
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            return;
+        }
+        let mut old = [0; 4];
+        gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut old);
+        gl.enable(glow::SCISSOR_TEST);
+        for (left, top, width, height) in [
+            (0, 0, w, y),
+            (0, h - y, w, y),
+            (0, y, x, h - 2 * y),
+            (w - x, y, x, h - 2 * y),
+        ] {
+            gl.scissor(left, top, width, height);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+        gl.disable(glow::SCISSOR_TEST);
+        gl.scissor(old[0], old[1], old[2], old[3]);
     }
 }
 

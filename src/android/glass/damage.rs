@@ -55,12 +55,31 @@ impl Bounds {
             .map(|v| v.round() as i32),
         )
     }
+
+    fn popover(ui: &Launcher, scene: Scene) -> Self {
+        let [w, h] = scene.size.map(|v| v as f32);
+        let x = ui.get_menu_box_x() * w;
+        let y = ui.get_menu_box_y() * h;
+        let width = ui.get_menu_box_w() * w;
+        let height = ui.get_menu_box_h() * h;
+        // AppMenu's 1.4 × 1.66 shadow extends 10 design pixels downward.
+        // Include a texel of filtering on either side of the transformed edge.
+        let offset = 10. * (w / 1920.).min(h / 1080.);
+        let shadow = Self([
+            (x - 0.20 * width).floor() as i32 - 2,
+            (y - 0.33 * height).floor() as i32 - 2,
+            (x + 1.20 * width).ceil() as i32 + 2,
+            (y + 1.33 * height + offset).ceil() as i32 + 2,
+        ]);
+        shadow.union(Self::tile(ui.get_menu_anchor_slot(), scene))
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Layer {
     Panel(Base),
     Grid(Base, Bounds),
+    Popover(Base, Bounds),
     Shelf(Base),
 }
 
@@ -68,7 +87,7 @@ pub(super) struct FrameDamage {
     set_damage: SetDamage,
     background: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
     history: [Option<Layer>; 4],
-    phase: (bool, bool, bool, bool, bool),
+    phase: (bool, bool, bool, bool, bool, bool),
     motion: Option<(i32, Bounds, Instant)>,
     resting_since: Option<Instant>,
 }
@@ -92,15 +111,18 @@ impl FrameDamage {
             set_damage: unsafe { get_damage_proc(c"eglSetDamageRegionKHR".as_ptr())? },
             background: i_slint_renderer_skia::OpaqueBackground::register(ui.window()),
             history: [None; 4],
-            phase: (false, false, false, false, false),
+            phase: (false, false, false, false, false, false),
             motion: None,
             resting_since: None,
         })
     }
 
     pub fn begin_frame(&mut self, ui: &Launcher) {
+        self.background
+            .retain_layers(ui.get_active() && ui.get_menu_visible());
         let phase = (
             ui.get_settings_opaque(),
+            ui.get_folder_opaque(),
             ui.get_launching() || ui.get_closing(),
             ui.get_opened() > 0.,
             ui.get_menu_cached(),
@@ -113,6 +135,7 @@ impl FrameDamage {
     }
 
     pub fn reset(&mut self) {
+        self.background.retain_layers(false);
         self.history.fill(None);
         self.motion = None;
         self.resting_since = None;
@@ -137,7 +160,18 @@ impl FrameDamage {
             && scene.frame == 0
             && scene.dimming == 0.
             && scene.softness == 0.;
-        let layer = if shelf {
+        let layer = if ui.get_menu_visible() {
+            self.motion = None;
+            let since = self.resting_since.get_or_insert(now);
+            // A buffer used before the scrim settled must be painted in full.
+            // Exclude the capture frame and any unfinished focus zoom as well.
+            (ui.get_popover_base_static()
+                && scene.entrance == 1.
+                && scene.frame == 0
+                && scene.dimming == 1.
+                && now.duration_since(*since) >= Duration::from_millis(200))
+            .then(|| Layer::Popover(key, Bounds::popover(ui, scene)))
+        } else if shelf {
             self.resting_since = None;
             self.motion = None;
             Some(Layer::Shelf(key))
@@ -175,7 +209,7 @@ impl FrameDamage {
         };
         let mut age = 0;
         let queried = layer.is_some()
-            && (grid || shelf || ui.get_opened() > 0.)
+            && (grid || shelf || matches!(layer, Some(Layer::Popover(..))) || ui.get_opened() > 0.)
             && unsafe {
                 eglQuerySurface(
                     eglGetCurrentDisplay(),
@@ -201,7 +235,10 @@ impl FrameDamage {
                     (6.4 * u).ceil() as i32 + 2,
                 ]
             }
-            (Layer::Grid(base, bounds), Layer::Grid(prev, old)) if base == prev => {
+            (Layer::Grid(base, bounds), Layer::Grid(prev, old))
+            | (Layer::Popover(base, bounds), Layer::Popover(prev, old))
+                if base == prev =>
+            {
                 bounds.union(old).0
             }
             (Layer::Shelf(base), Layer::Shelf(prev)) if base == prev => {

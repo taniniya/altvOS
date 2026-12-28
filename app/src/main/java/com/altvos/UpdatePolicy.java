@@ -38,13 +38,7 @@ final class UpdatePolicy {
             if (names.contains(name)) return name;
         }
         String universal = "altvOS-universal-" + version + "-release.apk";
-        if (names.contains(universal)) return universal;
-        for (String abi : supported) {
-            String legacy = "app-" + abi + "-release.apk";
-            if (names.contains(legacy)) return legacy;
-        }
-        String legacyUniversal = "app-universal-release.apk";
-        return names.contains(legacyUniversal) ? legacyUniversal : null;
+        return names.contains(universal) ? universal : null;
     }
 
     static <T> boolean sameSigners(T[] a, T[] b) {

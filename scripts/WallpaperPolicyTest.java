@@ -31,8 +31,42 @@ public final class WallpaperPolicyTest {
             assert url.contains("purity=100") && url.contains("ratios=16x9");
             assert url.contains("atleast=1920x1080");
             assert url.contains("&q=") == (i != 0);
+            String ov = WallpaperPolicy.openverseSearch(i, 2);
+            assert WallpaperPolicy.isSafeHttps(ov) && ov.contains("aspect_ratio=wide") && ov.contains("page=2");
+            String fl = WallpaperPolicy.flickrFeed(i);
+            assert WallpaperPolicy.isSafeHttps(fl) && fl.contains("format=json");
         }
+        assert WallpaperPolicy.CATEGORIES.length == 11;
         assert WallpaperPolicy.search(2, 1280).endsWith("1280x720&q=mountains");
+        assert WallpaperPolicy.wallhavenSearch(7, 1920, 3, true).contains("sorting=favorites")
+                && WallpaperPolicy.wallhavenSearch(7, 1920, 3, true).contains("&q=gaming&page=3");
+        assert WallpaperPolicy.resolveSource(-1, false) == WallpaperPolicy.SOURCE_WALLHAVEN;
+        assert WallpaperPolicy.resolveSource(-1, true) == WallpaperPolicy.SOURCE_LOCAL;
+        assert WallpaperPolicy.resolveSource(WallpaperPolicy.SOURCE_NASA, true) == WallpaperPolicy.SOURCE_NASA;
+        assert WallpaperPolicy.resolveSource(99, true) == WallpaperPolicy.SOURCE_LOCAL;
+        assert WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_WALLHAVEN);
+        assert WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_OPENVERSE);
+        assert WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_FLICKR);
+        assert !WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_NASA);
+        assert !WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_PICSUM);
+        assert !WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_MET);
+        assert !WallpaperPolicy.supportsCategory(WallpaperPolicy.SOURCE_LOCAL);
+        assert WallpaperPolicy.isSafeHttps(WallpaperPolicy.nasaSearch(0, 1));
+        assert WallpaperPolicy.picsumImage("42", 1920).equals("https://picsum.photos/id/42/1920/1080");
+        assert WallpaperPolicy.picsumImage("42", 1280).equals("https://picsum.photos/id/42/1280/720");
+        assert WallpaperPolicy.isSafeHttps(WallpaperPolicy.metSearch(0));
+        assert WallpaperPolicy.metObject(123).endsWith("/objects/123");
+        assert WallpaperPolicy.isLandscape(1920, 1080, 1280);
+        assert !WallpaperPolicy.isLandscape(1080, 1920, 640);
+        assert !WallpaperPolicy.isLandscape(1000, 1000, 640);
+        assert !WallpaperPolicy.isSafeHttps("http://example.com/a.jpg");
+        assert !WallpaperPolicy.isSafeHttps("https://example.com/a b.jpg");
+        assert WallpaperPolicy.parseHtmlDim("<img src=\"x\" width=\"240\" height=\"160\" />", "width") == 240;
+        assert WallpaperPolicy.parseHtmlDim("<img src=\"x\" width=\"240\" height=\"160\" />", "height") == 160;
+        assert WallpaperPolicy.flickrIsLandscape("<img width=\"240\" height=\"160\" />");
+        assert !WallpaperPolicy.flickrIsLandscape("<img width=\"160\" height=\"240\" />");
+        assert !WallpaperPolicy.flickrIsLandscape("<img width=\"240\" height=\"240\" />");
+        assert WallpaperPolicy.flickrIsLandscape("no dimensions");
         System.out.println("Wallpaper policy tests passed");
     }
 }

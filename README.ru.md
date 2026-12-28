@@ -13,7 +13,8 @@
 
 <p><a href="https://github.com/glukhsergey/altvOS/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-APK-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Скачать APK"></a>
 <a href="https://t.me/altvOS"><img src="https://img.shields.io/badge/TELEGRAM-Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram"></a>
-<a href="https://github.com/glukhsergey/altvOS/issues"><img src="https://img.shields.io/badge/GITHUB-Issues-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Сообщить об ошибке"></a></p>
+<a href="https://github.com/glukhsergey/altvOS/issues"><img src="https://img.shields.io/badge/GITHUB-Issues-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Сообщить об ошибке"></a>
+<a href="#поддержать-altvos"><img src="docs/support/support.svg" alt="Поддержать altvOS"></a></p>
 
 <p><a href="README.md">English</a> · <strong>Русский</strong></p>
 
@@ -58,6 +59,45 @@ altvOS — нативное приложение для Android с интерф�
     <td align="center" width="50%"><a href="docs/screenshots/screen-timeout.png"><img src="docs/screenshots/screen-timeout.png" alt="Отключение экрана"></a><br>Отключение экрана</td>
   </tr>
 </table>
+
+## Поддержать altvOS
+
+<p align="center"><img src="docs/support/banner.svg" width="100%" alt=""></p>
+
+<p align="center"><strong>Нравится altvOS? Угостите меня кофе ☕</strong></p>
+
+<p align="center">
+Я хочу, чтобы даже на недорогой приставке меню открывалось мгновенно, а анимации оставались плавными. Ваша поддержка помогает мне уделять больше времени разработке и тестировать altvOS на разных телевизорах.
+</p>
+
+<p align="center">
+  <a href="https://www.donationalerts.com/r/altvos"><img src="docs/support/donate-ru.svg" alt="Поддержать через DonationAlerts"></a>
+</p>
+
+### Перевод в криптовалюте
+
+<img src="docs/support/usdt.svg" width="22" height="22" align="absmiddle" alt=""> **USDT** · TRON
+
+```
+TF7NbTLVeG1a2FjqyYNQs4nRud75112DAT
+```
+
+<img src="docs/support/gram.svg" width="22" height="22" align="absmiddle" alt=""> **GRAM** · W5
+
+```
+UQC_wnnF1R2guaMZZInobXLunFX2GSuq-H8HMurfKT0lhMTg
+```
+
+<img src="docs/support/eth.svg" width="22" height="22" align="absmiddle" alt=""> **ETH** · Ethereum
+
+```
+0xe067ae43923d3ba7a1b7ed3607a775833af33eb1
+```
+
+<p align="center">
+  <strong>Спасибо, что делаете altvOS лучше вместе со мной!&nbsp;❤️</strong><br>
+  Можно также <a href="https://github.com/glukhsergey/altvOS">поставить звезду на GitHub</a>, рассказать о проекте друзьям или <a href="https://t.me/altvOS">поделиться отзывом</a>.
+</p>
 
 ## Скачать и установить
 

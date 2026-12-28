@@ -118,11 +118,17 @@ final class DeviceSettings {
         for (int i = 0; i < FLAGS.length; i++) {
             if (prefs.getBoolean(FLAGS[i], true)) bits |= 1 << i;
         }
-        if (lite()) bits = (bits & ~(2 | 4)) | 2048;
+        if (lite()) bits = (bits & ~(2 | 4)) | 4096;
         boolean touch = host.getPackageManager().hasSystemFeature(
                 android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
-        return bits | (host.walls.enabled() ? 32 : 0) | (host.walls.value("dim") << 6)
-                | (touch ? 1024 : 0) | (isLightTheme() ? 512 : 0);
+        // Fork bits moved: lite 4096 / touch 8192 (upstream glow=1024, motion=2048).
+        return bits
+                | (host.walls.enabled() ? 32 : 0)
+                | (host.walls.value("dim") << 6)
+                | (isLightTheme() ? 512 : 0)
+                | (prefs.getBoolean("glow", true) ? 1024 : 0)
+                | (prefs.getBoolean("motion", true) ? 2048 : 0)
+                | (touch ? 8192 : 0);
     }
 
     String caption(String page) {
@@ -376,15 +382,18 @@ final class DeviceSettings {
                 break;
             case "wall":
                 Wallpapers wall = host.walls;
+                int src = wall.source();
                 header(t("section.wallpaper"));
                 add(t("settings.wall"), on(wall.enabled()), "wall:enabled");
                 toggle(t("settings.shelf"), "shelf");
                 add(t("settings.source"), wall.sourceName(), "wall:source");
                 add(t("settings.pick"), wall.value("count") + " / 12", "wall:pick");
-                if (wall.source() == 0) add(t("settings.category"), t("wall.cat." + wall.value("category")), "wall:category");
+                if (WallpaperPolicy.supportsCategory(src)) {
+                    add(t("settings.category"), t("wall.cat." + WallpaperPolicy.clampCategory(wall.value("category"))), "wall:category");
+                }
                 add(t("settings.wall_change"), t("wall.period." + wall.value("interval")), "wall:interval");
                 add(t("settings.dim"), Language.t("percent", wall.value("dim") * 10), "wall:dim");
-                if (wall.source() == 0 || wall.rotationCount() > 1) add(t("settings.next_wall"), "", "wall:next");
+                if ((!wall.local() && !wall.server()) || wall.rotationCount() > 1) add(t("settings.next_wall"), "", "wall:next");
                 add(t("settings.wall_server_url"), wall.serverUrl(), "wall:serverUrl");
                 add(t("settings.wall_server_token"), wall.serverToken().isEmpty() ? t("settings.api_unset") : t("settings.api_set"), "wall:serverToken");
                 add(t("settings.wall_server_refresh"), "", "wall:serverRefresh");
@@ -406,6 +415,8 @@ final class DeviceSettings {
                 toggle(t("settings.shelf_recs"), "shelf");
                 toggle(t("settings.glass"), "glass");
                 toggle(t("settings.zoom"), "zoom");
+                toggle(t("settings.glow"), "glow");
+                toggle(t("settings.motion"), "motion");
                 toggle(t("settings.clock"), "clock");
                 toggle(t("settings.cursor_sound"), "cursorSound");
                 add(t("settings.saver"), on(prefs.getBoolean("saver", true)), "toggle:saver");

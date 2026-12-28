@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="900" height="156" viewBox="0 0 900 156">
+  <defs>
+    <clipPath id="frame"><rect width="900" height="156" rx="22"/></clipPath>
+    <linearGradient id="sky" x2="1" y2=".2">
+      <stop stop-color="#161735"/><stop offset=".46" stop-color="#10121f"/><stop offset="1" stop-color="#251535"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#9b7aff" stop-opacity=".85"/><stop offset=".54" stop-color="#7162ff" stop-opacity=".35"/><stop offset="1" stop-color="#5144bf" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="silk" x2="1" y2="0">
+      <stop stop-color="#8777ff"/><stop offset=".14" stop-color="#5ed5ff"/><stop offset=".27" stop-color="#cba2ff"/>
+      <stop offset=".46" stop-color="#626efd"/><stop offset=".65" stop-color="#88ccff"/>
+      <stop offset=".83" stop-color="#f8aaff"/><stop offset="1" stop-color="#ff7663"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".2" y1="0" x2=".7" y2=".97">
+      <stop stop-color="#fff5f9"/><stop offset=".12" stop-color="#ffb5d7"/><stop offset=".34" stop-color="#fe76a8"/>
+      <stop offset=".56" stop-color="#dc6ff9"/><stop offset=".76" stop-color="#8f80ff"/><stop offset=".94" stop-color="#7ff5ff"/><stop offset="1" stop-color="#faffec"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".65" y2="1">
+      <stop stop-color="white"/><stop offset=".3" stop-color="#fa88f6"/><stop offset=".51" stop-color="#fff9cd"/>
+      <stop offset=".7" stop-color="#de9bff"/><stop offset="1" stop-color="#4bf9ff"/>
+    </linearGradient>
+    <radialGradient id="blush" cx=".68" cy=".29" r=".7">
+      <stop stop-color="#ff5c74"/><stop offset=".4" stop-color="#ff4677" stop-opacity=".6"/><stop offset="1" stop-color="#f34ee8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shine" x2=".35" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="type" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".52" stop-color="#fafaff"/><stop offset="1" stop-color="#c5ccf7"/>
+    </linearGradient>
+    <filter id="light" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="10"/></filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="2.5"/></filter>
+    <path id="heart" d="M0-29 C-20-56-56-44-56-13 C-56 10-28 33-5 49 Q0 52 5 49 C28 33 56 10 56-13 C56-44 20-56 0-29Z"/>
+    <path id="star" d="M0-9 Q1-1 8 0 Q1 1 0 9 Q-1 1-8 0 Q-1-1 0-9" fill="#fff"/>
+    <path id="wave" d="M-25 43 C113 183 204 21 370 127 S630 169 757 99 S891 43 940 76"/>
+    <path id="trail" d="M-20 87 C160 9 271 186 449 167 S717 5 941 133"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0h900v156H0z"/>
+    <ellipse fill="url(#aura)" cx="297" cy="106" rx="238" ry="130" opacity=".8"/>
+    <ellipse fill="url(#aura)" cx="762" cy="145" rx="260" ry="145" opacity=".62"/>
+    <g fill="none" stroke="url(#silk)">
+      <g filter="url(#light)">
+        <use xlink:href="#wave" stroke-width="31" opacity=".35"/>
+        <use xlink:href="#trail" stroke-width="19" opacity=".3"/>
+      </g>
+      <use xlink:href="#wave" stroke-width="5" filter="url(#soft)" opacity=".55"/>
+      <use xlink:href="#wave" opacity=".9"/>
+      <use xlink:href="#wave" transform="translate(0 5)" opacity=".4"/>
+      <use xlink:href="#wave" transform="translate(0 13)" opacity=".2"/>
+      <use xlink:href="#trail" opacity=".48"/>
+      <use xlink:href="#trail" transform="translate(0 -7)" opacity=".24"/>
+      <path d="M-5 124 Q80 178 219 117 T500 158 T926 27" opacity=".45"/>
+    </g>
+    <g transform="translate(309 75) rotate(-9)">
+      <use xlink:href="#heart" fill="#ff5a9e" opacity=".5" filter="url(#light)"/>
+      <use xlink:href="#heart" fill="url(#glass)" stroke="url(#edge)" stroke-width="2.5"/>
+      <use xlink:href="#heart" fill="url(#blush)"/>
+      <use xlink:href="#heart" fill="none" stroke="url(#shine)" stroke-width="3" transform="scale(.95)" filter="url(#soft)"/>
+      <path d="M-51-7C-54-37-23-54-2-26Q-11-2-51-7" fill="url(#shine)" opacity=".94"/>
+      <path d="M2-27C21-48 48-40 51-15Q26-9 2-27" fill="url(#shine)" opacity=".8"/>
+      <path d="M-46-21Q-40-35-27-36M16-35Q30-41 41-31" fill="none" stroke="white" stroke-width="3.3" stroke-linecap="round"/>
+      <path d="M-43 8Q-28 28 0 46Q29 28 46 7Q5 48-43 8" fill="#eaffff" opacity=".67"/>
+    </g>
+    <text x="385" y="106" font-family="Helvetica Neue,Arial,sans-serif" font-weight="bold" letter-spacing="-1" font-size="80" fill="url(#type)">altvOS</text>
+    <use xlink:href="#star" transform="translate(241 40) scale(.8)"/>
+    <use xlink:href="#star" transform="translate(366 103) scale(.56)"/>
+    <use xlink:href="#star" transform="translate(659 47) scale(1.05)"/>
+    <use xlink:href="#star" transform="translate(678 33) scale(.44)"/>
+    <use xlink:href="#star" transform="translate(117 121) scale(.46)"/>
+    <use xlink:href="#star" transform="translate(800 83) scale(.6)"/>
+  </g>
+</svg>

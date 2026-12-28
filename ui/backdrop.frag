@@ -41,7 +41,8 @@ vec3 backgroundAt(vec2 p) {
 #ifdef VIDEO
     if (playing) rgb = texture(movie, (transform*vec4(p.x,1.-p.y,0.,1.)).xy).rgb;
 #endif
-    return mix(rgb, dimColor, layer.y * (187./255.));
+    float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
+    return mix(rgb, dimColor, layer.y * veil);
 }
 
 #include "glass.frag"
@@ -60,7 +61,8 @@ void main() {
         float dist = length(max(q,0.))-.20;
         vec2 t = local/card.zw;
         vec3 art = texture(poster,t).rgb;
-        art = mix(art, dimColor, layer.y * (187./255.));
+        float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
+        art = mix(art, dimColor, layer.y * veil);
         rgb = mix(rgb,art,1.-smoothstep(-.012,.012,dist));
     }
     color = vec4(rgb,1.);

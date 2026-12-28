@@ -13,7 +13,8 @@
 
 <p><a href="https://github.com/glukhsergey/altvOS/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-APK-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
 <a href="https://t.me/altvOS"><img src="https://img.shields.io/badge/TELEGRAM-Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram"></a>
-<a href="https://github.com/glukhsergey/altvOS/issues"><img src="https://img.shields.io/badge/GITHUB-Issues-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Report an issue"></a></p>
+<a href="https://github.com/glukhsergey/altvOS/issues"><img src="https://img.shields.io/badge/GITHUB-Issues-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Report an issue"></a>
+<a href="#support-altvos"><img src="docs/support/support.svg" alt="Support altvOS"></a></p>
 
 <p><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
 
@@ -58,6 +59,45 @@ A profile photo is optional. On supported devices, select a Google account in th
     <td align="center" width="50%"><a href="docs/screenshots/screen-timeout.png"><img src="docs/screenshots/screen-timeout.png" alt="Screen timeout"></a><br>Screen timeout</td>
   </tr>
 </table>
+
+## Support altvOS
+
+<p align="center"><img src="docs/support/banner.svg" width="100%" alt=""></p>
+
+<p align="center"><strong>Enjoying altvOS? Buy me a coffee ☕</strong></p>
+
+<p align="center">
+I want menus to open instantly and animations to stay smooth, even on a budget TV box. Your support helps me spend more time on development and test updates on a wider range of TVs.
+</p>
+
+<p align="center">
+  <a href="https://www.donationalerts.com/r/altvos"><img src="docs/support/donate-en.svg" alt="Donate via DonationAlerts"></a>
+</p>
+
+### Donate with crypto
+
+<img src="docs/support/usdt.svg" width="22" height="22" align="absmiddle" alt=""> **USDT** · TRON
+
+```
+TF7NbTLVeG1a2FjqyYNQs4nRud75112DAT
+```
+
+<img src="docs/support/gram.svg" width="22" height="22" align="absmiddle" alt=""> **GRAM** · W5
+
+```
+UQC_wnnF1R2guaMZZInobXLunFX2GSuq-H8HMurfKT0lhMTg
+```
+
+<img src="docs/support/eth.svg" width="22" height="22" align="absmiddle" alt=""> **ETH** · Ethereum
+
+```
+0xe067ae43923d3ba7a1b7ed3607a775833af33eb1
+```
+
+<p align="center">
+  <strong>Thanks for making altvOS better!&nbsp;❤️</strong><br>
+  You can also <a href="https://github.com/glukhsergey/altvOS">star altvOS on GitHub</a>, tell a friend or <a href="https://t.me/altvOS">share your feedback</a>.
+</p>
 
 ## Download and install
 

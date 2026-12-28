@@ -13,10 +13,10 @@ public final class UpdatePolicyTest {
     private interface RunnableIO { void run() throws IOException; }
 
     public static void main(String[] args) throws IOException {
-        assert UpdatePolicy.newer("v0.4.3", "0.4.0");
-        assert "altvOS-armeabi-v7a-0.4.3-release.apk".equals(UpdatePolicy.select(
-                Set.of("altvOS-armeabi-v7a-0.4.3-release.apk", "altvOS-universal-0.4.3-release.apk",
-                       "app-universal-release.apk"), new String[]{"armeabi-v7a"}, "0.4.3"));
+        assert UpdatePolicy.newer("v0.5.0", "0.4.3");
+        assert "altvOS-armeabi-v7a-0.5.0-release.apk".equals(UpdatePolicy.select(
+                Set.of("altvOS-armeabi-v7a-0.5.0-release.apk", "altvOS-universal-0.5.0-release.apk"),
+                new String[]{"armeabi-v7a"}, "0.5.0"));
         assert UpdatePolicy.newer("v0.10.0", "0.9.9");
         assert UpdatePolicy.newer("1.0.0", "0.99.99");
         assert !UpdatePolicy.newer("v0.2.0", "0.2.0");
@@ -31,12 +31,7 @@ public final class UpdatePolicyTest {
         assert arm64.equals(UpdatePolicy.select(Set.of(arm, arm64), new String[]{"arm64-v8a", "armeabi-v7a"}, "0.2.0"));
         assert all.equals(UpdatePolicy.select(Set.of(arm64, all), tv, "0.2.0"));
         assert UpdatePolicy.select(Set.of(arm64, "altvOS-armeabi-v7a-0.2.0-debug.apk"), tv, "0.2.0") == null;
-        String legacy = "app-universal-release.apk";
-        String legacyArm = "app-armeabi-v7a-release.apk";
-        assert arm.equals(UpdatePolicy.select(Set.of(arm, all, legacy), tv, "0.2.0"));
-        assert all.equals(UpdatePolicy.select(Set.of(all, legacy), tv, "0.2.0"));
-        assert legacyArm.equals(UpdatePolicy.select(Set.of(legacyArm, legacy), tv, "0.2.0"));
-        assert legacy.equals(UpdatePolicy.select(Set.of(legacy), tv, "0.2.0"));
+        assert UpdatePolicy.select(Set.of("app-universal-release.apk", "app-armeabi-v7a-release.apk"), tv, "0.2.0") == null;
         assert UpdatePolicy.select(Set.of(arm, all), tv, "0.2.1") == null;
 
         assert UpdatePolicy.sameSigners(new String[]{"a","b"}, new String[]{"b","a"});

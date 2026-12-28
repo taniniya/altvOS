@@ -1,80 +1,434 @@
-// The same modal handles a tile's actions and the list of hidden packages.
+// tvOS 27 Liquid Glass floating context menu (positioned beside the focused tile,
+// unfurling from a 1-row capsule downward and collapsing in reverse) + Hidden Apps modal.
+export struct MenuEntry {
+    label: string,
+    submenu: bool,
+    icon: int,
+    destructive: bool,
+}
+
+component MenuIcon inherits Rectangle {
+    in property <int> kind;
+    in property <color> ink;
+    background: transparent;
+
+    // Solid inset screen for SF Symbol `tv.inset.filled` with a clear white gap inside the bezel.
+    if root.kind == 1 || root.kind == 7: Rectangle {
+        x: parent.width * 0.16;
+        y: parent.height * 0.225;
+        width: parent.width * 0.68;
+        height: parent.height * 0.37;
+        border-radius: parent.height * 0.04;
+        background: root.ink;
+    }
+
+    // Give the minus and ring a common centre and independently rounded
+    // edges. A near-360° stroked arc leaves a seam at TV resolutions.
+    if root.kind == 3: Rectangle {
+        width: parent.height * 0.875;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        border-width: self.width * 0.09;
+        border-color: root.ink;
+        Rectangle {
+            width: parent.width * 0.50;
+            height: parent.height * 0.10;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: root.ink;
+        }
+    }
+
+    if root.kind != 3: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: parent.height * 0.061;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        // 1,7 = TV monitor outer bezel + clearly separated stand; 2 = Checkmark;
+        // 4 = Rename pencil; 5 = Folder-plus; 6 = Folder.
+        commands: root.kind == 1 || root.kind == 7
+            ? "M2.6 2.6H21.4A1.6 1.6 0 0 1 23 4.2V15.4A1.6 1.6 0 0 1 21.4 17H2.6A1.6 1.6 0 0 1 1 15.4V4.2A1.6 1.6 0 0 1 2.6 2.6Z M7.5 21.4H16.5"
+            : root.kind == 2 ? "M4 12.5L9.5 18L20 6.5"
+            : root.kind == 4 ? "M4 20H8L19 9L15 5L4 16V20Z M13.5 6.5L17.5 10.5"
+            : root.kind == 5 ? "M2.5 7A2 2 0 0 1 4.5 5H9.2L11.2 7.5H19.5A2 2 0 0 1 21.5 9.5V17.5A2 2 0 0 1 19.5 19.5H4.5A2 2 0 0 1 2.5 17.5Z M12 11V16 M9.5 13.5H14.5"
+            : root.kind == 6 ? "M2.5 7A2 2 0 0 1 4.5 5H9.2L11.2 7.5H19.5A2 2 0 0 1 21.5 9.5V17.5A2 2 0 0 1 19.5 19.5H4.5A2 2 0 0 1 2.5 17.5Z"
+            : "";
+    }
+}
+
+// Keep the glyphs and symbols at a fixed raster size while the sheet moves.
+// Only the tight strip of ink is cached, never the animated glass or focus.
+component MenuLabel inherits Rectangle {
+    in property <length> dp;
+    in property <MenuEntry> entry;
+    in property <color> ink;
+    in property <bool> rtl;
+    if root.entry.icon > 0: MenuIcon {
+        kind: root.entry.icon;
+        ink: root.ink;
+        width: 36 * root.dp;
+        height: 32 * root.dp;
+        x: root.rtl ? parent.width - self.width - 16 * root.dp : 16 * root.dp;
+        y: (parent.height - self.height) / 2;
+    }
+    Text {
+        x: root.rtl ? (root.entry.submenu ? 52 * root.dp : 22 * root.dp) : 66 * root.dp;
+        width: parent.width - 88 * root.dp - (root.entry.submenu ? 28 * root.dp : 0px);
+        height: parent.height;
+        text: root.entry.label;
+        color: root.ink;
+        font-size: 26 * root.dp;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: root.rtl ? right : left;
+    }
+    if root.entry.submenu: Path {
+        x: root.rtl ? 12 * root.dp : parent.width - self.width - 12 * root.dp;
+        y: (parent.height - self.height) / 2;
+        width: 26 * root.dp;
+        height: 29 * root.dp;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.ink.transparentize(0.15);
+        stroke-width: 2.45 * root.dp;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.rtl ? "M15 5.5L8.5 12L15 18.5" : "M9 5.5L15.5 12L9 18.5";
+    }
+}
+
 export component AppMenu inherits Rectangle {
     in property <length> u;
     in property <color> tint;
     in property <string> heading;
-    in property <[string]> entries;
+    in property <bool> has-back;
+    in property <[MenuEntry]> items;
+    in property <[string]> hidden-entries;
     in property <int> selected;
     in property <bool> restoring;
     in property <bool> rtl;
     in property <string> restore-label;
     in property <string> empty-label;
     in property <bool> light: false;
+    in property <image> glass-backdrop;
+    in property <int> glass-w;
+    in property <int> glass-h;
+    in property <image> shadow-mask;
+    in property <image> pill-shadow;
+    in property <length> popover-x;
+    in property <length> popover-y;
+    in property <length> popover-w;
+    in property <length> popover-h;
+    in property <length> popover-r;
+    in property <float> sheet-scale;
+    in property <float> release;
+    in property <length> pad;
+    in property <length> pill-h;
+    in property <length> header-h;
+    in property <length> row-step;
+    in property <float> progress: 1;
+    in property <bool> interactive: true;
     callback choose(int);
     callback close();
 
-    background: root.light ? #0b0d1448 : #080a10a6;
-    TouchArea { clicked => {root.close();} }
-    sheet := Rectangle {
-        width: root.u * (root.restoring ? 6.2 : 4.65);
-        height: root.u * (1.13 + max(1,min(6,root.entries.length)) * 0.68);
-        x: (root.width - self.width)/2;
-        y: (root.height - self.height)/2;
-        background: root.light ? #ecebf3f2 : root.tint.mix(#1f2430,0.65);
-        border-width: max(1px,root.u*0.009);
-        border-color: root.light ? #ffffffaa : #ffffff38;
-        border-radius: root.u*0.32;
-        TouchArea {}
-        Text {
-            x:root.u*0.29;
-            y:root.u*0.12;
-            width:parent.width - self.x*2;
-            height:root.u*0.66;
-            text: root.heading;
-            color: root.light ? #18181f : #fffffff0;
-            font-size:root.u*0.27;
-            font-weight:600;
-            overflow:elide;
-            vertical-alignment:center;
-            horizontal-alignment: root.rtl ? right : left;
+    property <length> dp: root.u / 120;
+    // 2× coverage for fine strokes at 1080p. A native 4K surface already
+    // has that density and does not need oversized layers.
+    property <float> label-scale: root.dp <= 1phx ? 2 : 1;
+    property <int> total-count: root.restoring ? root.hidden-entries.length : root.items.length;
+    property <int> visible-count: min(6, root.total-count);
+    property <int> scroll-top: clamp(root.selected - 3, 0, max(0, root.total-count - 6));
+
+    background: root.restoring
+        ? (root.light ? #14182244 : #05070cb2)
+        : transparent;
+    TouchArea {
+        enabled: root.interactive;
+        clicked => { root.close(); }
+    }
+
+    // --- 1. tvOS 27 Liquid Glass Context Menu (unfurling beside the focused tile) ---
+    if !root.restoring: popover := Rectangle {
+        property <int> visual-row: clamp(root.selected - root.scroll-top, 0, max(0, root.visible-count - 1));
+        property <length> pill-y: root.pad + root.header-h + self.visual-row * root.row-step;
+        animate pill-y { duration: 135ms; easing: ease-out; }
+        property <float> shell-alpha: clamp((root.progress - 0.035) / 0.68, 0, 1);
+        property <float> pill-alpha: (0.56 + 0.44 * clamp((root.progress - 0.28) / 0.66, 0, 1)) * (1 - 0.20 * root.release);
+        transform-scale: root.sheet-scale;
+        transform-origin: { x: 0px, y: 0px };
+        x: root.popover-x;
+        y: root.popover-y;
+        width: root.popover-w;
+        height: root.popover-h;
+
+        // A zero-alpha tint means "untinted" to Skia and exposes the white
+        // Alpha8 mask. Keep both shadows black and fade the images instead.
+        if root.shadow-mask.width > 0: Image {
+            source: root.shadow-mask;
+            colorize: black;
+            opacity: (root.light ? 0.22 : 0.48) * root.progress * popover.shell-alpha;
+            width: parent.width * 1.4;
+            height: parent.height * 1.66;
+            x: -parent.width * 0.2;
+            y: -parent.height * 0.33 + 10 * root.dp;
         }
-        if root.entries.length==0: Text {
-            text:root.empty-label;
-            x:root.u*0.29;
-            y:root.u*0.83;
-            color: root.light ? #4e4d58 : #ffffffbb;
-            font-size:root.u*0.24;
+
+        // Live GPU smoked Liquid Glass backdrop (ES 3), rendered at exact live `(w, h)`.
+        if root.glass-backdrop.width > 0: Image {
+            source: root.glass-backdrop;
+            source-clip-width: root.glass-w;
+            source-clip-height: root.glass-h;
+            opacity: popover.shell-alpha;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
         }
-        // Keep only six rows alive, even for a long list.
-        for n in min(6,root.entries.length): Rectangle {
-            property <int> position: n + clamp(root.selected - 3, 0, max(0,root.entries.length - 6));
-            property <bool> current: root.selected==position;
-            x:root.u*0.16;
-            y:root.u*(0.84 + n*0.68);
-            width:sheet.width - self.x*2;
-            height:root.u*0.61;
-            border-radius:root.u*0.17;
-            background: current ? #ffffff : (root.light ? #00000010 : #ffffff0f);
+
+        // Smoked dark/light glass fallback when GPU popover capture isn't active (ES 2).
+        if root.glass-backdrop.width == 0: Rectangle {
+            opacity: popover.shell-alpha;
+            width: parent.width;
+            height: parent.height;
+            border-radius: min(root.popover-r, self.height / 2);
+            background: root.light
+                ? @linear-gradient(155deg, #f2f4f9eb, #e2e6f1e2)
+                : @linear-gradient(155deg, root.tint.mix(#111827, 0.78).transparentize(0.16), root.tint.mix(#090e18, 0.84).transparentize(0.12));
+            border-width: 1px;
+            border-color: root.light ? #ffffffc8 : #ffffff24;
+        }
+
+        TouchArea { enabled: root.interactive; }
+
+        // Clipped interior so rows unfurl cleanly inside the expanding Liquid Glass capsule.
+        viewport := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: min(root.popover-r, self.height / 2);
+            clip: root.progress < 0.88;
+
+            content := Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+
+                // Compact back breadcrumb header inside "Move to..." submenu.
+                if root.has-back: Rectangle {
+                    x: root.pad;
+                    y: root.pad * 0.65;
+                    opacity: popover.shell-alpha;
+                    width: parent.width - root.pad * 2;
+                    height: root.header-h;
+                    Path {
+                        x: root.rtl ? parent.width - 36 * root.dp : 18 * root.dp;
+                        y: (parent.height - self.height) / 2;
+                        width: 18 * root.dp;
+                        height: 18 * root.dp;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        fill: transparent;
+                        stroke: root.light ? #242836aa : #ffffffb0;
+                        stroke-width: 2.3px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: root.rtl ? "M9 5L16 12L9 19" : "M15 5L8 12L15 19";
+                    }
+                    Text {
+                        x: root.rtl ? 20 * root.dp : 52 * root.dp;
+                        width: parent.width - 72 * root.dp;
+                        height: parent.height;
+                        text: root.heading;
+                        color: root.light ? #1b1e29cc : #ffffffc4;
+                        font-size: 22 * root.dp;
+                        font-weight: 500;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-alignment: root.rtl ? right : left;
+                    }
+                    TouchArea { enabled: root.interactive; clicked => { root.close(); } }
+                }
+
+                // Keep the focus concentric with the outer corners. The white
+                // surface recedes before the lower rows fold back into it.
+                if root.visible-count > 0: Rectangle {
+                    x: root.pad;
+                    y: popover.pill-y;
+                    width: parent.width - root.pad * 2;
+                    height: root.pill-h;
+                    border-radius: self.height / 2;
+                    transform-scale: 1 - 0.018 * root.release;
+                    Image {
+                        source: root.pill-shadow;
+                        x: -30 * root.dp;
+                        y: -20 * root.dp;
+                        width: parent.width + 60 * root.dp;
+                        height: parent.height + 60 * root.dp;
+                        colorize: black;
+                        opacity: (root.light ? 0.22 : 0.52) * root.progress * popover.shell-alpha;
+                    }
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: self.height / 2;
+                        background: white.with-alpha(popover.pill-alpha * popover.shell-alpha);
+                    }
+                }
+
+                // Reveal rows with the expanding clip, fading the last one out first.
+                for n in root.visible-count: row := Rectangle {
+                    property <int> position: n + root.scroll-top;
+                    property <bool> current: root.selected == position;
+                    property <MenuEntry> entry: root.items[position];
+                    // Time rows within the available height even in a six-row submenu.
+                    property <float> depth: n / max(1, root.visible-count - 1);
+                    property <float> row-p: n == 0 ? 1 :
+                        clamp((root.progress - 0.26 - 0.29 * self.depth - root.release * (0.20 + 0.21 * self.depth)) / 0.24, 0, 1);
+                    // Preserve luminance contrast on TVs with subsampled chroma.
+                    property <color> ink: entry.destructive
+                        ? (current || root.light ? #c51c30 : #ff646c)
+                        : (current ? #08090a : (root.light ? #161922 : #fffffff5));
+
+                    x: root.pad;
+                    y: root.pad + root.header-h + n * root.row-step - (1 - self.row-p) * 7 * root.dp;
+                    width: parent.width - root.pad * 2;
+                    height: root.pill-h;
+
+                    Rectangle {
+                        width: parent.width * root.label-scale;
+                        height: 40 * root.dp * root.label-scale;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        transform-scale: 1 / root.label-scale;
+                        opacity: row.row-p * popover.shell-alpha;
+                        MenuLabel {
+                            width: parent.width;
+                            height: parent.height;
+                            cache-rendering-hint: true;
+                            dp: root.dp * root.label-scale;
+                            rtl: root.rtl;
+                            entry: row.entry;
+                            ink: row.ink;
+                        }
+                    }
+
+                    TouchArea {
+                        enabled: root.interactive;
+                        clicked => { root.choose(parent.position); }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- 2. Centered Hidden Apps Restore Modal (opened from Control Center) ---
+    if root.restoring: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        Rectangle {
+            width: sheet.width + root.u * 0.34;
+            height: sheet.height + root.u * 0.34;
+            x: sheet.x - root.u * 0.17;
+            y: sheet.y - root.u * 0.08;
+            border-radius: root.u * 0.56;
+            background: root.light ? #1014201c : #00000048;
+        }
+
+        sheet := Rectangle {
+            width: root.u * 6.5;
+            height: root.u * (1.28 + max(1, root.visible-count) * 0.72 + 0.18);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: root.light
+                ? @linear-gradient(160deg, #f3f4f9f2, #e4e7f0ec)
+                : @linear-gradient(160deg, root.tint.mix(#2c3240, 0.76).transparentize(0.06), root.tint.mix(#191d27, 0.82).transparentize(0.05));
+            border-width: max(1px, root.u * 0.011);
+            border-color: root.light ? #ffffffcc : #ffffff36;
+            border-radius: root.u * 0.44;
+            TouchArea {}
+
             Text {
-                x: root.rtl && parent.current && root.restoring ? root.u*1.51 : root.u*0.16;
-                width:parent.width - root.u*0.32 - (parent.current && root.restoring ? root.u*1.35 : 0px);
-                text:root.entries[parent.position];
-                color:parent.current ? #151821 : (root.light ? #1d1d24 : #fffe);
-                font-size:root.u*0.245;
-                font-weight:500;
-                overflow:elide;
-                vertical-alignment:center;
-                horizontal-alignment: root.rtl ? right : left;
+                x: root.u * 0.36;
+                y: root.u * 0.20;
+                width: parent.width - self.x * 2;
+                height: root.u * 0.72;
+                text: root.heading;
+                color: root.light ? #15171f : #fffffff2;
+                font-size: root.u * 0.295;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-alignment: center;
             }
-            if root.restoring && current: Text {
-                text:root.restore-label;
-                color:#454e62;
-                x: root.rtl ? root.u*0.16 : parent.width - self.width - root.u*0.16;
-                width:self.preferred-width;
-                font-size:root.u*0.21;
-                vertical-alignment:center;
+
+            if root.total-count == 0: Text {
+                text: root.empty-label;
+                x: root.u * 0.36;
+                y: root.u * 1.06;
+                width: parent.width - self.x * 2;
+                height: root.u * 0.62;
+                color: root.light ? #4e505c : #ffffffb4;
+                font-size: root.u * 0.24;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
-            TouchArea { clicked=>{root.choose(parent.position);} }
+
+            for n in root.visible-count: hrow := Rectangle {
+                property <int> position: n + root.scroll-top;
+                property <bool> current: root.selected == position;
+                property <float> scale: current ? 1.04 : 1.0;
+                animate scale { duration: 150ms; easing: ease-out; }
+
+                property <length> base-w: sheet.width - root.u * 0.56;
+                property <length> base-h: root.u * 0.60;
+                width: self.base-w * self.scale;
+                height: self.base-h * self.scale;
+                x: (sheet.width - self.width) / 2;
+                y: root.u * (1.06 + n * 0.72) + (self.base-h - self.height) / 2;
+                border-radius: self.height / 2;
+                background: current
+                    ? #fffffff5
+                    : (root.light ? #00000010 : #ffffff15);
+                border-width: current ? 0px : max(1px, root.u * 0.008);
+                border-color: root.light ? #0000000c : #ffffff18;
+
+                Text {
+                    x: root.rtl
+                        ? (parent.current ? root.u * 1.56 : root.u * 0.26)
+                        : root.u * 0.26;
+                    width: parent.width - root.u * 0.52 - (parent.current ? root.u * 1.32 : 0px);
+                    height: parent.height;
+                    text: root.hidden-entries[parent.position];
+                    color: parent.current ? #141821 : (root.light ? #1b1d26 : #fffffff0);
+                    font-size: root.u * 0.245;
+                    font-weight: parent.current ? 600 : 500;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-alignment: root.rtl ? right : left;
+                }
+
+                if hrow.current: Text {
+                    text: root.restore-label;
+                    color: #454e62;
+                    x: root.rtl ? root.u * 0.24 : parent.width - self.width - root.u * 0.24;
+                    width: self.preferred-width;
+                    height: parent.height;
+                    font-size: root.u * 0.21;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+
+                TouchArea { clicked => { root.choose(parent.position); } }
+            }
         }
     }
 }

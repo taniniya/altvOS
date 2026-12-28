@@ -104,8 +104,10 @@ struct BasicWall {
     dock_failed: bool,
     panel: Option<es2::Panel>,
     panel_failed: bool,
+    popover: Option<es2::Popover>,
+    popover_failed: bool,
     scratch: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
-    phase: (bool, bool, bool, bool, bool),
+    phase: (bool, bool, bool, bool, bool, bool),
     gl: Context,
     texture: Option<glow::Texture>,
     prev_texture: Option<glow::Texture>,
@@ -118,6 +120,7 @@ impl BasicWall {
     fn begin_frame(&mut self, ui: &Launcher) {
         let phase = (
             ui.get_settings_opaque(),
+            ui.get_folder_opaque(),
             ui.get_launching() || ui.get_closing(),
             ui.get_opened() > 0.,
             ui.get_menu_cached(),
@@ -126,6 +129,58 @@ impl BasicWall {
         if phase != self.phase {
             self.phase = phase;
             self.scratch.release_scratch();
+        }
+    }
+
+    fn release_popover(&mut self, ui: &Launcher) {
+        if let Some(popover) = self.popover.take() {
+            ui.set_menu_capturing(false);
+            ui.set_menu_progress(0.0);
+            ui.set_menu_glass(Image::default());
+            popover.release(&self.gl);
+        }
+    }
+
+    fn capture_popover(&mut self, ui: &Launcher) {
+        if self.popover_failed || !ui.get_enable_glass() {
+            ui.set_menu_capturing(false);
+            return;
+        }
+        if self.popover.is_none() {
+            match es2::Popover::new(&self.gl) {
+                Ok(p) => self.popover = Some(p),
+                Err(error) => {
+                    eprintln!("ES2 Popover: {error}");
+                    self.popover_failed = true;
+                    ui.set_menu_capturing(false);
+                    return;
+                }
+            }
+        }
+        if let Some(popover) = self.popover.as_mut()
+            && let Err(error) = popover.capture(&self.gl, ui)
+        {
+            eprintln!("ES2 Popover capture: {error}");
+            self.release_popover(ui);
+            self.popover_failed = true;
+            return;
+        }
+        ui.set_menu_capturing(false);
+        ui.window().request_redraw();
+    }
+
+    fn sync_popover(&mut self, ui: &Launcher) {
+        if !ui.get_menu_open() && ui.get_menu_progress() <= 0. {
+            if let Some(popover) = self.popover.as_mut() {
+                popover.clear(ui);
+            }
+            return;
+        }
+        if ui.get_menu_capturing() {
+            return;
+        }
+        if let Some(popover) = self.popover.as_mut() {
+            popover.sync(&self.gl, ui);
         }
     }
     fn release_panel(&mut self, ui: &Launcher) {
@@ -178,6 +233,9 @@ impl BasicWall {
     fn render_dock(&mut self, ui: &Launcher) {
         if !ui.get_enable_glass() || !ui.get_active() {
             self.release_dock(ui);
+            return;
+        }
+        if ui.get_settings_opaque() || ui.get_folder_opaque() {
             return;
         }
         // A failed driver must not retry compilation every frame.
@@ -317,6 +375,13 @@ impl Resume {
             optics.drop_poster_tex(&surface.gl);
             optics.invalidate();
         }
+        if let Some(popover) = &mut surface.popover {
+            popover.captured = false;
+            popover.last_key = None;
+        }
+        ui.set_menu_capturing(false);
+        ui.set_menu_progress(0.0);
+        ui.set_menu_glass(Image::default());
     }
 }
 
@@ -331,9 +396,39 @@ pub(super) fn install(
     let mut prepare = false;
     let mut menu_prime_pending = true;
     let mut transition = crate::transition::Transition::default();
-    let mut basic = None;
+    let mut folder_transition = crate::transition::FolderTransition::default();
+    let mut menu_transition = crate::transition::MenuTransition::default();
+    let mut basic: Option<BasicWall> = None;
     let result = ui.window().set_rendering_notifier(move |state, api| {
         let Some(ui) = weak.upgrade() else { return };
+        // Apply the menu pose before both the GL pass and the Slint traversal.
+        // Back now paints the first release step immediately, without submitting
+        // a duplicate settled frame. Capture still reads the clean grid below.
+        if matches!(state, RenderingState::BeforeRendering) {
+            let has_menu = ui.get_menu_items().row_count() > 0;
+            let mstep = menu_transition.step(
+                ui.get_menu_open(),
+                ui.get_menu_capturing(),
+                has_menu,
+                ui.get_enable_motion(),
+                std::time::Instant::now(),
+            );
+            if let Some(progress) = mstep.progress {
+                ui.set_menu_release(mstep.release);
+                ui.set_menu_progress(progress);
+            }
+            if mstep.closed {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_menu_closed();
+                    }
+                });
+            }
+            if mstep.redraw {
+                ui.window().request_redraw();
+            }
+        }
         if matches!(state, RenderingState::AfterRendering) {
             if resume.pending.get() && !ui.get_closing() {
                 resume.pending.set(false);
@@ -363,6 +458,16 @@ pub(super) fn install(
             if !ui.get_settings_title().is_empty() {
                 menu_prime_pending = true;
             } else if ui.get_prepare_menu() {
+                // Use the existing post-entrance preparation frames. Link once
+                // per GL context, away from the first user-triggered capture.
+                if ui.get_menu_prime() == 0
+                    && ui.get_active()
+                    && !ui.get_menu_open()
+                    && !ui.get_menu_visible()
+                    && let Some(surface) = resume.surface.borrow_mut().as_mut()
+                {
+                    surface.prepare_popover();
+                }
                 if ui.get_menu_prime() < 2 {
                     ui.set_menu_prime(ui.get_menu_prime() + 1);
                     ui.window().request_redraw();
@@ -420,6 +525,42 @@ pub(super) fn install(
             if step.redraw {
                 ui.window().request_redraw();
             }
+            let has_folder = ui.get_folder_applications().row_count() > 0;
+            let fstep = folder_transition.step(
+                ui.get_folder_open(),
+                has_folder,
+                ui.get_enable_motion(),
+                std::time::Instant::now(),
+            );
+            if let Some(preparing) = fstep.preparing {
+                ui.set_folder_preparing(preparing);
+            }
+            if let Some(progress) = fstep.progress {
+                ui.set_folder_progress(progress);
+            }
+            if fstep.closed {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_folder_closed();
+                    }
+                });
+            }
+            if fstep.redraw {
+                ui.window().request_redraw();
+            }
+            if ui.get_menu_capturing() {
+                if let Some(wall) = basic.as_mut() {
+                    wall.capture_popover(&ui);
+                } else {
+                    let mut slot = resume.surface.borrow_mut();
+                    if let Some(surface) = slot.as_mut() {
+                        surface.capture_popover(&ui);
+                    } else {
+                        ui.set_menu_capturing(false);
+                    }
+                }
+            }
         }
         let GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
             return;
@@ -437,10 +578,12 @@ pub(super) fn install(
                         dock_failed: false,
                         panel: None,
                         panel_failed: false,
+                        popover: None,
+                        popover_failed: false,
                         scratch: i_slint_renderer_skia::OpaqueBackground::register_scratch(
                             ui.window(),
                         ),
-                        phase: (false, false, false, false, false),
+                        phase: (false, false, false, false, false, false),
                         gl,
                         texture: None,
                         prev_texture: None,
@@ -474,14 +617,18 @@ pub(super) fn install(
             RenderingState::BeforeRendering => {
                 if let Some(wall) = &mut basic {
                     wall.begin_frame(&ui);
+                    wall.sync_popover(&ui);
                     wall.render(&ui, &android);
                     wall.render_dock(&ui);
                     wall.render_panel(&ui);
                 }
                 if let Some(surface) = glass.as_mut() {
+                    surface.sync_popover(&ui);
                     if let Err(error) = surface.render(&ui, &android) {
                         eprintln!("Dock rendering: {error}");
                         Optics::detach(&ui);
+                        ui.set_menu_capturing(false);
+                        ui.set_menu_glass(Image::default());
                         ui.set_glass_ready(false);
                         ui.set_glass(Image::default());
                         if let Some(surface) = glass.take() {
@@ -493,11 +640,15 @@ pub(super) fn install(
             }
             RenderingState::RenderingTeardown => {
                 if let Some(mut wall) = basic.take() {
+                    wall.release_popover(&ui);
                     wall.release_panel(&ui);
                     wall.release_dock(&ui);
                     wall.clear(&ui);
                 }
                 Optics::detach(&ui);
+                ui.set_menu_capturing(false);
+                ui.set_menu_progress(0.0);
+                ui.set_menu_glass(Image::default());
                 ui.set_glass_ready(false);
                 ui.set_glass(Image::default());
                 if let Some(surface) = glass.take() {
@@ -637,12 +788,169 @@ impl WallPass {
     }
 }
 
+const POP_BLUR_W: i32 = 240;
+const POP_BLUR_H: i32 = 135;
+const POP_CARD_W: i32 = 512;
+const POP_CARD_H: i32 = 384;
+
+struct PopoverGlass {
+    blur_prog: glow::Program,
+    step_dir: glow::UniformLocation,
+    card_prog: glow::Program,
+    rect_loc: glow::UniformLocation,
+    params_loc: glow::UniformLocation,
+    targets: Option<PopoverTargets>,
+    captured: bool,
+    last_key: Option<([i32; 7], bool)>,
+}
+
+// Keep the full-size targets lazy even when the programs are already linked.
+struct PopoverTargets {
+    raw: glow::Texture,
+    tmp: glow::Texture,
+    blur: glow::Texture,
+    card: glow::Texture,
+}
+
+impl PopoverTargets {
+    fn new(gl: &Context) -> Result<Self, String> {
+        let mut textures = Vec::with_capacity(4);
+        let result = (|| {
+            let mut make = |w, h| {
+                let t = texture(gl, w, h, None)?;
+                textures.push(t);
+                Ok::<_, String>(t)
+            };
+            Ok(Self {
+                raw: make(POP_BLUR_W, POP_BLUR_H)?,
+                tmp: make(POP_BLUR_W, POP_BLUR_H)?,
+                blur: make(POP_BLUR_W, POP_BLUR_H)?,
+                card: make(POP_CARD_W, POP_CARD_H)?,
+            })
+        })();
+        if result.is_err() {
+            for t in textures {
+                unsafe { gl.delete_texture(t) };
+            }
+        }
+        result
+    }
+}
+
+impl PopoverGlass {
+    fn new(gl: &Context) -> Result<Self, String> {
+        let blur_prog = program(gl, include_str!("../../ui/menu-blur.frag"))?;
+        let card_prog = program(gl, include_str!("../../ui/popover-glass.frag"))
+            .inspect_err(|_| unsafe { gl.delete_program(blur_prog) })?;
+        let result = (|| unsafe {
+            let uniform = |p, name| {
+                gl.get_uniform_location(p, name)
+                    .ok_or_else(|| format!("Missing popover uniform {name}"))
+            };
+            let step_dir = uniform(blur_prog, "step_dir")?;
+            let rect_loc = uniform(card_prog, "rect")?;
+            let params_loc = uniform(card_prog, "params")?;
+            let current = gl.get_parameter_program(glow::CURRENT_PROGRAM);
+            gl.use_program(Some(card_prog));
+            gl.uniform_1_i32(gl.get_uniform_location(card_prog, "blurTex").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(card_prog, "rawTex").as_ref(), 1);
+            gl.use_program(current);
+            Ok(Self {
+                blur_prog,
+                step_dir,
+                card_prog,
+                rect_loc,
+                params_loc,
+                targets: None,
+                captured: false,
+                last_key: None,
+            })
+        })();
+        if result.is_err() {
+            unsafe {
+                gl.delete_program(card_prog);
+                gl.delete_program(blur_prog);
+            }
+        }
+        result
+    }
+
+    fn key(ui: &Launcher) -> ([i32; 7], bool) {
+        let q = |v: f32| (v * 10000.).round() as i32;
+        (
+            [
+                q(ui.get_menu_box_x()),
+                q(ui.get_menu_box_y()),
+                q(ui.get_menu_box_w()),
+                q(ui.get_menu_box_h()),
+                q(ui.get_menu_box_r()),
+                ui.get_menu_glass_w(),
+                ui.get_menu_glass_h(),
+            ],
+            ui.get_light_theme(),
+        )
+    }
+
+    unsafe fn draw_card(&mut self, gl: &Context, fbo: glow::Framebuffer, ui: &Launcher) {
+        let Some(targets) = &self.targets else { return };
+        let size = ui.window().size();
+        let rw = ui.get_menu_box_w();
+        let rh = ui.get_menu_box_h();
+        if rw <= 0. || rh <= 0. || size.width == 0 || size.height == 0 {
+            return;
+        }
+        let rx = ui.get_menu_box_x();
+        let ry = ui.get_menu_box_y();
+        let rr = ui.get_menu_box_r();
+        let aspect = (rw * size.width as f32) / (rh * size.height as f32).max(1.);
+        let light = if ui.get_light_theme() { 1. } else { 0. };
+        unsafe {
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(targets.card),
+                0,
+            );
+            // The capsule often covers only a fraction of the backing texture.
+            // Shade at display resolution, keeping the allocation stable.
+            gl.viewport(0, 0, ui.get_menu_glass_w(), ui.get_menu_glass_h());
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(targets.raw));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(targets.blur));
+            gl.use_program(Some(self.card_prog));
+            gl.uniform_4_f32(Some(&self.rect_loc), rx, ry, rw, rh);
+            gl.uniform_4_f32(Some(&self.params_loc), aspect, rr, light, 0.);
+            // Linear filtering may sample one texel beyond the clipped edge.
+            gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.; 4]);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+        self.last_key = Some(Self::key(ui));
+    }
+
+    fn release(self, gl: &Context) {
+        unsafe {
+            if let Some(t) = self.targets {
+                for texture in [t.raw, t.tmp, t.blur, t.card] {
+                    gl.delete_texture(texture);
+                }
+            }
+            gl.delete_program(self.blur_prog);
+            gl.delete_program(self.card_prog);
+        }
+    }
+}
+
 struct Glass {
     parked: bool,
     movie: Option<glow::Texture>,
     streaming: bool,
     serial: u32,
     optics: Option<Optics>,
+    popover: Option<PopoverGlass>,
+    popover_failed: bool,
     damage: Option<damage::FrameDamage>,
     gl: Context,
     background: glow::Program,
@@ -885,6 +1193,8 @@ impl Glass {
                 optics: Optics::new(&gl, bg)
                     .map_err(|e| eprintln!("Control glass: {e}"))
                     .ok(),
+                popover: None,
+                popover_failed: false,
                 background: bg,
                 playing: gl.get_uniform_location(bg, "playing"),
                 transform: gl.get_uniform_location(bg, "transform"),
@@ -961,8 +1271,11 @@ impl Glass {
         if let Some(damage) = &mut self.damage {
             damage.begin_frame(ui);
         }
-        // Keep processing wallpaper uploads and video shutdown even under Settings.
-        if ui.get_settings_opaque() && !ui.get_check_wall() && !self.streaming {
+        // Keep processing wallpaper uploads and video shutdown even under opaque overlays.
+        if (ui.get_settings_opaque() || ui.get_folder_opaque())
+            && !ui.get_check_wall()
+            && !self.streaming
+        {
             if let Some(damage) = &mut self.damage {
                 damage.reset();
             }
@@ -1037,6 +1350,21 @@ impl Glass {
                             pair[0] = spare;
                         }
                         self.wall_prev = Some(art);
+                        // Build 4 hardware mip levels once per wallpaper upload so ES 3
+                        // Dock glass samples clean, ghost-free optical blur via textureLod.
+                        // The new wallpaper now lives in `spare`.
+                        unsafe {
+                            let prev = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+                            gl.bind_texture(glow::TEXTURE_2D, Some(spare));
+                            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 4);
+                            gl.tex_parameter_i32(
+                                glow::TEXTURE_2D,
+                                glow::TEXTURE_MIN_FILTER,
+                                glow::LINEAR_MIPMAP_LINEAR as i32,
+                            );
+                            gl.generate_mipmap(glow::TEXTURE_2D);
+                            gl.bind_texture(glow::TEXTURE_2D, prev);
+                        }
                         ui.window().request_redraw();
                     }
                 }
@@ -1044,7 +1372,7 @@ impl Glass {
             scene.wall = self.wall;
             scene.tint_art[3] = if self.wall > 0 { 1. } else { 0. };
             scene.wall_dim = ui.get_wall_dim();
-            scene.softness = (scene.dimming * 1.5).min(1.);
+            scene.softness = scene.dimming;
         } else {
             ui.set_loading_wall(false);
         }
@@ -1199,7 +1527,8 @@ impl Glass {
                 && let Some(wall) = &self.wall_pass
             {
                 gl.use_program(Some(wall.shader));
-                let dim = scene.dimming * (187. / 255.);
+                let veil = if scene.light { 0.32 } else { 0.24 };
+                let dim = scene.dimming * veil;
                 let gain = (1. - dim) * (1. - scene.wall_dim) * keep;
                 gl.uniform_3_f32(
                     Some(&wall.mix),
@@ -1286,11 +1615,245 @@ impl Glass {
         }
     }
 
+    fn prepare_popover(&mut self) {
+        if self.popover.is_some() || self.popover_failed {
+            return;
+        }
+        match PopoverGlass::new(&self.gl) {
+            Ok(p) => self.popover = Some(p),
+            Err(error) => {
+                eprintln!("Popover glass: {error}");
+                self.popover_failed = true;
+            }
+        }
+    }
+
+    fn capture_popover(&mut self, ui: &Launcher) {
+        let size = ui.window().size();
+        let [w, h] = [size.width as i32, size.height as i32];
+        if w <= 0 || h <= 0 || self.popover_failed {
+            ui.set_menu_capturing(false);
+            return;
+        }
+        // Opening during entrance or without Settings priming must still work.
+        self.prepare_popover();
+        let Some(popover) = self.popover.as_mut() else {
+            ui.set_menu_capturing(false);
+            return;
+        };
+        let gl = &self.gl;
+        let targets = match &mut popover.targets {
+            Some(targets) => targets,
+            slot @ None => match PopoverTargets::new(gl) {
+                Ok(targets) => slot.insert(targets),
+                Err(error) => {
+                    eprintln!("Popover targets: {error}");
+                    self.popover_failed = true;
+                    ui.set_menu_capturing(false);
+                    return;
+                }
+            },
+        };
+        unsafe {
+            let mut viewport = [0; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            let program = gl.get_parameter_program(glow::CURRENT_PROGRAM);
+            let vao = gl.get_parameter_vertex_array(glow::VERTEX_ARRAY_BINDING);
+            let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
+            let old_bindings = [0u32, 1u32].map(|i| {
+                gl.active_texture(glow::TEXTURE0 + i);
+                let old = (
+                    gl.get_parameter_texture(glow::TEXTURE_BINDING_2D),
+                    gl.get_parameter_sampler(glow::SAMPLER_BINDING),
+                );
+                gl.bind_sampler(i, None);
+                old
+            });
+            gl.active_texture(glow::TEXTURE0);
+            let mask = gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK);
+            let flags = [
+                glow::BLEND,
+                glow::SCISSOR_TEST,
+                glow::DEPTH_TEST,
+                glow::STENCIL_TEST,
+                glow::CULL_FACE,
+            ]
+            .map(|flag| (flag, gl.is_enabled(flag)));
+            for (flag, enabled) in flags {
+                if enabled {
+                    gl.disable(flag);
+                }
+            }
+            gl.color_mask(true, true, true, true);
+            gl.bind_vertex_array(None);
+
+            // 1. Blit live backbuffer (default framebuffer 0) into 240x135 raw texture.
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(targets.raw),
+                0,
+            );
+            gl.blit_framebuffer(
+                0,
+                0,
+                w,
+                h,
+                0,
+                0,
+                POP_BLUR_W,
+                POP_BLUR_H,
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
+
+            // One separable blur at 1/8 resolution keeps neighboring banners
+            // distinct under the glass; the rim still samples the raw capture.
+            gl.viewport(0, 0, POP_BLUR_W, POP_BLUR_H);
+            gl.use_program(Some(popover.blur_prog));
+            let passes = [
+                (targets.raw, targets.tmp, 1.12 / POP_BLUR_W as f32, 0.0),
+                (targets.tmp, targets.blur, 0.0, 1.12 / POP_BLUR_H as f32),
+            ];
+            for (src, dst, sx, sy) in passes {
+                gl.framebuffer_texture_2d(
+                    glow::DRAW_FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(dst),
+                    0,
+                );
+                gl.bind_texture(glow::TEXTURE_2D, Some(src));
+                gl.uniform_2_f32(Some(&popover.step_dir), sx, sy);
+                gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+
+            // The first visible geometry is only known next BeforeRendering.
+            popover.last_key = None;
+            popover.captured = true;
+
+            // Restore GL state completely before Slint swaps buffers.
+            gl.bind_vertex_array(vao);
+            gl.use_program(program);
+            gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            for (i, (tex, samp)) in old_bindings.into_iter().enumerate() {
+                gl.active_texture(glow::TEXTURE0 + i as u32);
+                gl.bind_texture(glow::TEXTURE_2D, tex);
+                gl.bind_sampler(i as u32, samp);
+            }
+            gl.active_texture(unit as u32);
+            gl.color_mask(mask[0], mask[1], mask[2], mask[3]);
+            for (flag, enabled) in flags {
+                if enabled {
+                    gl.enable(flag);
+                }
+            }
+        }
+        let image = unsafe {
+            BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
+                targets.card.0,
+                [POP_CARD_W as u32, POP_CARD_H as u32].into(),
+            )
+            .build()
+        };
+        ui.set_menu_glass(image);
+        ui.set_menu_capturing(false);
+        ui.window().request_redraw();
+    }
+
+    fn sync_popover(&mut self, ui: &Launcher) {
+        if !ui.get_menu_open() && ui.get_menu_progress() <= 0. {
+            if let Some(popover) = self.popover.as_mut()
+                && popover.captured
+            {
+                popover.captured = false;
+                popover.last_key = None;
+                ui.set_menu_glass(Image::default());
+            }
+            return;
+        }
+        if ui.get_menu_capturing() {
+            return;
+        }
+        let Some(popover) = self.popover.as_mut() else {
+            return;
+        };
+        if !popover.captured {
+            return;
+        }
+        let key = PopoverGlass::key(ui);
+        if popover.last_key == Some(key) {
+            return;
+        }
+        let gl = &self.gl;
+        unsafe {
+            let mut viewport = [0; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let program = gl.get_parameter_program(glow::CURRENT_PROGRAM);
+            let vao = gl.get_parameter_vertex_array(glow::VERTEX_ARRAY_BINDING);
+            let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
+            let old_bindings = [0u32, 1u32].map(|i| {
+                gl.active_texture(glow::TEXTURE0 + i);
+                let old = (
+                    gl.get_parameter_texture(glow::TEXTURE_BINDING_2D),
+                    gl.get_parameter_sampler(glow::SAMPLER_BINDING),
+                );
+                gl.bind_sampler(i, None);
+                old
+            });
+            let mask = gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK);
+            let flags = [
+                glow::BLEND,
+                glow::SCISSOR_TEST,
+                glow::DEPTH_TEST,
+                glow::STENCIL_TEST,
+                glow::CULL_FACE,
+            ]
+            .map(|flag| (flag, gl.is_enabled(flag)));
+            for (flag, enabled) in flags {
+                if enabled {
+                    gl.disable(flag);
+                }
+            }
+            gl.color_mask(true, true, true, true);
+            gl.bind_vertex_array(None);
+            popover.draw_card(gl, self.framebuffer, ui);
+            gl.bind_vertex_array(vao);
+            gl.use_program(program);
+            gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            for (i, (tex, samp)) in old_bindings.into_iter().enumerate() {
+                gl.active_texture(glow::TEXTURE0 + i as u32);
+                gl.bind_texture(glow::TEXTURE_2D, tex);
+                gl.bind_sampler(i as u32, samp);
+            }
+            gl.active_texture(unit as u32);
+            gl.color_mask(mask[0], mask[1], mask[2], mask[3]);
+            for (flag, enabled) in flags {
+                if enabled {
+                    gl.enable(flag);
+                }
+            }
+        }
+    }
+
     fn release(self) {
         unsafe {
             self.gl.delete_framebuffer(self.framebuffer);
             if let Some(lenses) = self.optics {
                 lenses.release(&self.gl);
+            }
+            if let Some(popover) = self.popover {
+                popover.release(&self.gl);
             }
             if let Some(t) = self.movie {
                 self.gl.delete_texture(t);

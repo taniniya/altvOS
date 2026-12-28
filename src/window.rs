@@ -4,10 +4,11 @@ use std::ops::Range;
 pub(crate) const COLUMNS: usize = 6;
 
 pub(crate) fn resident(row: usize, count: usize) -> Range<usize> {
-    // At rest in Dock keep 3 rows warm (Dock + next 2 rows). While scrolling
-    // keep 4 rows (1 above + current + 2 below) to bound icon RAM.
-    let end = row + 3;
-    (row.saturating_sub(1) * COLUMNS).min(count)..(end * COLUMNS).min(count)
+    // Match row-scroll in launcher.slint: the focused row stays third once
+    // the grid starts scrolling. In the Dock only preload the next two rows.
+    let first = row.saturating_sub(2);
+    let rows = if row == 0 { 3 } else { 4 };
+    (first * COLUMNS).min(count)..((first + rows) * COLUMNS).min(count)
 }
 
 // The selected app loads first, followed by its row and adjacent rows.
@@ -41,13 +42,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounded_and_first_lift_keeps_all_visible_rows() {
+    fn dock_preloads_two_rows_and_grid_stays_bounded() {
         assert_eq!(resident(0, 10000), 0..18);
         assert_eq!(resident(0, 17), 0..17);
         assert_eq!(resident(1, 10000), 0..24);
         assert_eq!(resident(90, 10000).len(), 24);
-        assert_eq!(resident(3, 19), 12..19);
+        assert_eq!(resident(3, 19), 6..19);
         assert_eq!(resident(0, 0), 0..0);
+    }
+
+    #[test]
+    fn scrolling_both_ways_keeps_every_visible_grid_icon() {
+        // Tile positions in launcher.slint at the 1920 × 1080 reference size.
+        for count in 1usize..100 {
+            let rows = 1..count.div_ceil(COLUMNS);
+            let mut previous = resident(0, count);
+            for row in rows.clone().chain(rows.rev().skip(1)) {
+                let window = resident(row, count);
+                assert!(window.len() <= 4 * COLUMNS);
+                let entering = window.clone().filter(|slot| !previous.contains(slot));
+                assert!(entering.count() <= COLUMNS);
+                let top = 100 - 260 * (row as i32 - 2).max(0);
+                for slot in 0..count {
+                    let y = top + 260 * (slot / COLUMNS) as i32;
+                    if y < 1080 && y + 150 > 0 {
+                        assert!(window.contains(&slot), "row {row}, slot {slot}, {window:?}");
+                    }
+                }
+                previous = window;
+            }
+        }
     }
 
     #[test]

@@ -53,6 +53,21 @@ fn main() {
         imageops::FilterType::Triangle,
     );
     std::fs::write(out.join("shadow.a8"), shadow.as_raw()).unwrap();
+    // Blur the 438 × 74 menu highlight once. Scaling the mask along with
+    // the text avoids generating a different shadow for every animation frame.
+    let pill = GrayImage::from_fn(498, 134, |x, y| {
+        let dx = (x as f32 - 248.5).abs() - 182.;
+        let dy = y as f32 - 66.5;
+        let inside = dx.max(0.).hypot(dy) <= 37.;
+        image::Luma([if inside { 255 } else { 0 }])
+    });
+    let pill = imageops::resize(
+        &imageops::blur(&pill, 10.),
+        249,
+        67,
+        imageops::FilterType::Triangle,
+    );
+    std::fs::write(out.join("menu-shadow.a8"), pill.as_raw()).unwrap();
     std::fs::write(out.join("tile.a8"), tile.as_raw()).unwrap();
     let shine = GrayImage::from_fn(320, 192, |x, y| {
         let alpha = tile[(x, y)][0];

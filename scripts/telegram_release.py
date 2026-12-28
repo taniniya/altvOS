@@ -10,10 +10,7 @@ import re
 GROUP = "@altvOS"
 
 
-def changes(body):
-    # Bilingual notes in docs/releases put installation instructions after the list.
-    sections = re.split(r"(?im)^#{1,6}\s+Что нового[ \t:]*\r?$", body or "", maxsplit=1)
-    text = re.split(r"(?m)^#{1,6} ", sections[-1], maxsplit=1)[0] if len(sections) > 1 else sections[0]
+def _clean_items(text, max_utf16_bytes=3400):
     items = []
     for line in text.splitlines():
         line = line.strip()
@@ -26,11 +23,26 @@ def changes(body):
         line = re.sub(r"https?://\S+", "", line).replace("**", "").replace("`", "").strip()
         if line:
             items.append("• " + line)
-    text = "\n".join(items)
-    # Reserve room for the title and footer, even with non-BMP characters.
-    if len(text.encode("utf-16-le")) > 7000:
-        text = text.encode("utf-16-le")[:7000].decode("utf-16-le", "ignore").rstrip() + "…"
-    return html.escape(text, quote=False)
+    result = "\n".join(items)
+    if len(result.encode("utf-16-le")) > max_utf16_bytes:
+        result = result.encode("utf-16-le")[:max_utf16_bytes].decode("utf-16-le", "ignore").rstrip() + "…"
+    return html.escape(result, quote=False)
+
+
+def section_changes(body, heading, fallback_all=False):
+    # Bilingual notes in docs/releases put installation instructions after each list.
+    pattern = rf"(?im)^#{{1,6}}\s+{re.escape(heading)}[ \t:]*\r?$"
+    sections = re.split(pattern, body or "", maxsplit=1)
+    if len(sections) > 1:
+        text = re.split(r"(?m)^#{1,6} ", sections[1], maxsplit=1)[0]
+        return _clean_items(text)
+    if fallback_all:
+        return _clean_items(body or "")
+    return ""
+
+
+def changes(body):
+    return section_changes(body, "Что нового", fallback_all=True)
 
 
 def announcement(release):
@@ -40,16 +52,36 @@ def announcement(release):
     url = f"https://github.com/glukhsergey/altvOS/releases/tag/{tag}"
     if release["html_url"] != url:
         raise SystemExit("Unexpected GitHub release URL")
-    notes = changes(release.get("body"))
+    body = release.get("body") or ""
+    notes_ru = section_changes(body, "Что нового")
+    notes_en = section_changes(body, "What's new")
     notes_file = Path("docs/releases") / f"{tag}.md"
-    if not notes and notes_file.is_file():
-        notes = changes(notes_file.read_text())
-    parts = [f"🚀 <b>Вышла altvOS {tag[1:]}!</b>"]
-    if notes:
-        parts.append("<b>Что нового</b>\n" + notes)
-    parts.append("Чтобы обновиться, откройте <b>Настройки → Система → Проверить обновления</b>.")
-    parts.append(f'🔗 <a href="{url}">Подробнее о релизе</a>')
-    return "\n\n".join(parts)
+    if (not notes_ru or not notes_en) and notes_file.is_file():
+        file_body = notes_file.read_text()
+        if not notes_ru:
+            notes_ru = section_changes(file_body, "Что нового")
+        if not notes_en:
+            notes_en = section_changes(file_body, "What's new")
+    if not notes_ru and not notes_en:
+        notes_ru = _clean_items(body)
+
+    version = tag[1:]
+    ru_parts = [f"🚀 <b>Вышла altvOS {version}!</b>"]
+    if notes_ru:
+        ru_parts.append("<b>Что нового</b>\n" + notes_ru)
+    ru_parts.append("Чтобы обновиться, откройте <b>Настройки → Система → Обновление ПО</b>.")
+
+    en_parts = [f"🚀 <b>altvOS {version} is out!</b>"]
+    if notes_en:
+        en_parts.append("<b>What's new</b>\n" + notes_en)
+    en_parts.append("To update, open <b>Settings → System → Software Updates</b>.")
+
+    blocks = ["\n\n".join(ru_parts)]
+    if notes_en or not notes_ru:
+        blocks.append("———")
+        blocks.append("\n\n".join(en_parts))
+    blocks.append(f'🔗 <a href="{url}">Подробнее о релизе / Release notes</a>')
+    return "\n\n".join(blocks)
 
 
 def telegram(method, **params):

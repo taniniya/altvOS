@@ -26,6 +26,7 @@ void main() {
 #ifdef ARTWORK
     color = vec4(mix(rgb, art, first.a), 1.);
 #else
-    color = vec4(mix(rgb, dimColor, first.a * (187./255.)), 1.);
+    float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
+    color = vec4(mix(rgb, dimColor, first.a * veil), 1.);
 #endif
 }

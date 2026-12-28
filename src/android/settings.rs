@@ -68,18 +68,20 @@ impl Android {
     pub(super) fn preferences(&self, ui: &Launcher) {
         let flags = self
             .call(|env, a| env.call_method(a, "settingsFlags", "()I", &[])?.i())
-            .unwrap_or(31);
+            .unwrap_or(15375);
         ui.set_custom_wall(flags & 32 != 0);
         ui.set_wall_dim(((flags >> 6) & 7) as f32 * 0.1);
         ui.set_check_wall(true);
         ui.window().request_redraw();
         ui.set_enable_shelf(flags & 1 != 0);
-        ui.set_lite_mode(flags & 2048 != 0);
-        ui.set_touch_remote(flags & 1024 != 0);
+        ui.set_lite_mode(flags & 4096 != 0);
+        ui.set_touch_remote(flags & 8192 != 0);
         ui.set_enable_glass(flags & 2 != 0);
         ui.set_enable_zoom(flags & 4 != 0);
         ui.set_enable_clock(flags & 8 != 0);
         ui.set_light_theme(flags & 512 != 0);
+        ui.set_enable_glow(flags & 1024 != 0);
+        ui.set_enable_motion(flags & 2048 != 0);
     }
 
     pub(super) fn sync_theme(&self, ui: &Launcher) {
@@ -266,10 +268,7 @@ impl State {
             } else if ui.get_launching() {
                 self.finish_settings_close(ui);
             } else if self.settings.from_tile
-                && matches!(
-                    self.focus,
-                    Focus::App(i) if self.apps.get(i).is_some_and(|a| a.package == PACKAGE)
-                )
+                && self.focused_app().is_some_and(|a| a.package == PACKAGE)
             {
                 ui.set_settings_shown(false);
                 ui.set_transition_progress(1.0);

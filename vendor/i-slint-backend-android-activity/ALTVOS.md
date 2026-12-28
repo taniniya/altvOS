@@ -3,6 +3,10 @@
 
 - androidwindowadapter.rs освобождает поверхность Skia при TerminateWindow.
   Штатный InitWindow создаёт новую поверхность при возврате.
+- androidwindowadapter.rs пробрасывает клавиши TV-пультов и мостов iPhone:
+  Info/Guide/TvContentsMenu/TvMediaContextMenu/ButtonX → Key::Menu,
+  MediaPlayPause/MediaPlay/MediaPause → Key::Pause,
+  ButtonA/ButtonSelect → Key::Return, ButtonB → Key::Back.
 - lib.rs учитывает время отрисовки при расчёте паузы между кадрами анимации.
   Для дисплеев 60 Гц таймер запрашивает пробуждение через 14 мс от начала
   кадра с запасом на планирование. Запрошенный из AfterRendering кадр

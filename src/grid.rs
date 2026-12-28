@@ -80,6 +80,32 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum EditMode {
+    #[default]
+    Off,
+    Browsing,
+    Grabbed,
+}
+
+impl EditMode {
+    pub(crate) fn active(self) -> bool {
+        self != Self::Off
+    }
+
+    pub(crate) fn grabbed(self) -> bool {
+        self == Self::Grabbed
+    }
+
+    pub(crate) fn toggle_grab(self) -> Self {
+        match self {
+            Self::Off => Self::Off,
+            Self::Browsing => Self::Grabbed,
+            Self::Grabbed => Self::Browsing,
+        }
+    }
+}
+
 pub(crate) fn relocate<T>(items: &mut Vec<T>, from: usize, to: usize) {
     if from != to {
         let item = items.remove(from);
@@ -95,6 +121,24 @@ fn move_between_rows_and_cancel() {
     assert_eq!(&items[..6], &[0, 1, 3, 4, 5, 6]);
     relocate(&mut items, 12, 2);
     assert_eq!(items, original);
+}
+
+#[test]
+fn edit_mode_toggles_between_grabbed_and_browsing() {
+    assert!(!EditMode::Off.active());
+    assert!(!EditMode::Off.grabbed());
+    assert_eq!(EditMode::Off.toggle_grab(), EditMode::Off);
+
+    let grabbed = EditMode::Grabbed;
+    assert!(grabbed.active());
+    assert!(grabbed.grabbed());
+
+    let browsing = grabbed.toggle_grab();
+    assert_eq!(browsing, EditMode::Browsing);
+    assert!(browsing.active());
+    assert!(!browsing.grabbed());
+
+    assert_eq!(browsing.toggle_grab(), EditMode::Grabbed);
 }
 
 pub(crate) fn panel_move(current: i32, dx: i32, dy: i32) -> i32 {

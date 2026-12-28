@@ -527,6 +527,76 @@ public final class LauncherActivity extends NativeActivity {
         if (!order().equals(value)) getPreferences(MODE_PRIVATE).edit().putString("order", value).apply();
     }
 
+    private volatile long renameFolderId = -1;
+    private volatile String renamedFolderName = "";
+    private volatile boolean renamePending = false;
+    private volatile boolean renameOpen = false;
+
+    public void promptRenameFolder(long folderId, String currentName) {
+        renameOpen = true;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                renameOpen = false;
+                return;
+            }
+            android.widget.EditText text = new android.widget.EditText(this);
+            text.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            text.setSaveEnabled(false);
+            text.setSingleLine(true);
+            text.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            if (currentName != null) {
+                text.setText(currentName);
+                text.selectAll();
+            }
+            Runnable hideKeyboard = () -> {
+                if (text.getWindowToken() != null) {
+                    android.view.inputmethod.InputMethodManager imm =
+                            getSystemService(android.view.inputmethod.InputMethodManager.class);
+                    if (imm != null) imm.hideSoftInputFromWindow(text.getWindowToken(), 0);
+                }
+            };
+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                    .setTitle(Language.t("menu.rename_folder"))
+                    .setView(text)
+                    .setNegativeButton(Language.t("dialog.cancel"), (d, which) -> hideKeyboard.run())
+                    .setPositiveButton(Language.t("menu.done_editing"), (d, which) -> {
+                        hideKeyboard.run();
+                        String value = text.getText().toString().replace('\t', ' ')
+                                .replace('\n', ' ').replace('\r', ' ').trim();
+                        if (!value.isEmpty()) {
+                            renameFolderId = folderId;
+                            renamedFolderName = value;
+                            renamePending = true;
+                        }
+                    })
+                    .setOnDismissListener(d -> {
+                        hideKeyboard.run();
+                        renameOpen = false;
+                    })
+                    .show();
+            text.setOnEditorActionListener((v, action, key) -> {
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                return true;
+            });
+            text.requestFocus();
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+        });
+    }
+
+    public String takeRenamedFolder() {
+        if (!renamePending) return "";
+        renamePending = false;
+        return renameFolderId + "\t" + renamedFolderName;
+    }
+
+    public boolean renameActive() {
+        return renameOpen || renamePending;
+    }
+
     private final Shelf shelf = new Shelf();
 
     static final String TV_LISTINGS = "android.permission.READ_TV_LISTINGS";

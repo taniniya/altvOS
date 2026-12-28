@@ -199,6 +199,7 @@ pub struct OpaqueBackground {
     opaque: bool,
     clip: Cell<Option<[i32; 4]>>,
     trim: Cell<bool>,
+    retain_layers: Cell<bool>,
 }
 
 #[cfg(target_os = "android")]
@@ -223,6 +224,7 @@ impl OpaqueBackground {
             opaque,
             clip: Cell::new(None),
             trim: Cell::new(false),
+            retain_layers: Cell::new(false),
         });
         BACKGROUND.with(|slot| slot.replace(Rc::downgrade(&handle)));
         handle
@@ -233,6 +235,12 @@ impl OpaqueBackground {
         self.trim.set(true);
     }
 
+    /// Keep the visible cached layers of this window across an idle trim.
+    /// Component destruction and window detachment still release them.
+    pub fn retain_layers(&self, retain: bool) {
+        self.retain_layers.set(retain);
+    }
+
     pub fn clip(&self, bounds: [i32; 4]) {
         self.clip.set(Some(bounds));
     }
@@ -240,7 +248,18 @@ impl OpaqueBackground {
 
 impl SkiaRenderer {
     pub fn trim_idle(&self) {
-        self.layer_cache.clear_all();
+        #[cfg(target_os = "android")]
+        let retain = BACKGROUND.with(|slot| {
+            slot.borrow().upgrade().is_some_and(|bg| {
+                bg.retain_layers.get() && self.maybe_window_adapter.borrow().as_ref()
+                    .is_some_and(|adapter| bg.adapter.ptr_eq(adapter))
+            })
+        });
+        #[cfg(not(target_os = "android"))]
+        let retain = false;
+        if !retain {
+            self.layer_cache.clear_all();
+        }
         #[cfg(target_os = "android")]
         font_cache::FONT_CACHE.with_borrow_mut(|cache| cache.release_manager());
         if let Some(surface) = self.surface.borrow().as_ref() {

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use jni::{
@@ -10,8 +11,8 @@ use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
 };
 
-use crate::grid::Focus;
-use crate::visibility::Hidden;
+use crate::folders::{BACKDROP_H, BACKDROP_W, Entry, Folder, Layout, render_folder_backdrop};
+use crate::grid::{EditMode, Focus};
 
 slint::include_modules!();
 
@@ -24,6 +25,46 @@ mod loader;
 use crate::window::{COLUMNS, priority, resident};
 use loader::{Job, Loader, Neighbor, Output, Pixels, Poster};
 const ICON_SIZE: u32 = 144;
+const FOLDER_COLUMNS: usize = 3;
+const FOLDER_PREVIEW: usize = 9;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum EntryKey {
+    App(usize),
+    Folder(u64),
+}
+
+fn entry_key(entry: &Entry<App>) -> EntryKey {
+    match entry {
+        Entry::App(app) => EntryKey::App(app.id),
+        Entry::Folder(folder) => EntryKey::Folder(folder.id),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MenuTarget {
+    HomeApp(usize),
+    HomeFolder(u64),
+    FolderApp { folder_id: u64, app_index: usize },
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    EditHome(bool),
+    OpenMoveTo,
+    Hide,
+    RenameFolder(u64),
+    UngroupFolder(u64),
+    MoveToHome,
+    MoveToNewFolder,
+    MoveToFolder(u64),
+}
+
+struct MenuState {
+    target: MenuTarget,
+    in_move_to: bool,
+    actions: Vec<MenuAction>,
+}
 
 // A model can change in place without replacing its Slint handle.
 fn invalidate_grid(ui: &Launcher) {
@@ -98,7 +139,7 @@ impl Android {
         result
     }
 
-    fn apps(&self) -> JniResult<(Vec<App>, Hidden<App>)> {
+    fn apps(&self) -> JniResult<Layout<App>> {
         self.call(|env, activity| {
             let entries = env
                 .call_method(
@@ -134,33 +175,35 @@ impl Android {
                     .l()?,
             );
             let order: String = env.get_string(&order)?.into();
-            let (mut visible, hidden) = Hidden::split(apps, &order, |a| &a.package);
-            if !order
-                .lines()
-                .any(|line| line.trim_start_matches('!') == settings::PACKAGE)
-                && let Some(i) = visible.iter().position(|a| a.package == settings::PACKAGE)
-            {
-                let tile = visible.remove(i);
-                visible.insert(visible.len().min(COLUMNS - 1), tile);
-            }
-            // Recent apps row: dock row stays, recents become the second row.
+            let mut layout = Layout::split(
+                apps,
+                &order,
+                COLUMNS,
+                Some(settings::PACKAGE),
+                |a| &a.package,
+            );
+            // Recent apps row (fork): dock row stays, recents become the
+            // second row. Only standalone entries move; folder contents stay.
             let recent = JString::from(
                 env.call_method(activity, "recentApps", "()Ljava/lang/String;", &[])?
                     .l()?,
             );
             let recent: String = env.get_string(&recent)?.into();
-            let dock = COLUMNS.min(visible.len());
-            let mut recents: Vec<App> = Vec::new();
+            let dock = COLUMNS.min(layout.entries.len());
+            let mut recents: Vec<Entry<App>> = Vec::new();
             for pkg in recent.lines().take(6) {
-                if let Some(i) = visible[dock..].iter().position(|a| a.package == pkg) {
-                    recents.push(visible.remove(dock + i));
+                if let Some(i) = layout.entries[dock..]
+                    .iter()
+                    .position(|e| e.as_app().is_some_and(|a| a.package == pkg))
+                {
+                    recents.push(layout.entries.remove(dock + i));
                 }
             }
-            let at = dock.min(visible.len());
-            for (offset, app) in recents.into_iter().enumerate() {
-                visible.insert(at + offset, app);
+            let at = dock.min(layout.entries.len());
+            for (offset, entry) in recents.into_iter().enumerate() {
+                layout.entries.insert(at + offset, entry);
             }
-            Ok((visible, hidden))
+            Ok(layout)
         })
     }
 
@@ -272,9 +315,8 @@ impl Android {
         ui.set_copy_play(self.text("trailer.play").into());
         ui.set_copy_pause(self.text("trailer.pause").into());
         ui.set_copy_details(self.text("trailer.details").into());
+        ui.set_copy_menu_move(self.text("menu.move").into());
         ui.set_copy_hidden(self.text("menu.hidden").into());
-        ui.set_copy_move(self.text("menu.move").into());
-        ui.set_copy_hide(self.text("menu.hide").into());
         ui.set_copy_restore(self.text("menu.restore").into());
         ui.set_copy_no_hidden(self.text("menu.no_hidden").into());
         ui.set_copy_volume_hint(self.text("hint.volume").into());
@@ -522,7 +564,38 @@ impl App {
             color: self.color,
             settings: self.package == settings::PACKAGE,
             banner: self.icon.size().width > self.icon.size().height,
+            folder: false,
+            ..Default::default()
         }
+    }
+}
+
+fn folder_tile(folder: &Folder<App>, slot: usize) -> AppTile {
+    let minis: Vec<MiniTile> = folder
+        .apps
+        .iter()
+        .take(FOLDER_PREVIEW)
+        .map(|app| MiniTile {
+            icon: app.icon.clone(),
+            color: app.color,
+            banner: app.icon.size().width > app.icon.size().height,
+            settings: app.package == settings::PACKAGE,
+        })
+        .collect();
+    AppTile {
+        slot: slot as i32,
+        title: folder.name.as_str().into(),
+        folder: true,
+        color: Color::from_rgb_u8(180, 186, 198),
+        minis: ModelRc::new(VecModel::from(minis)),
+        ..Default::default()
+    }
+}
+
+fn entry_tile(entry: &Entry<App>, slot: usize) -> AppTile {
+    match entry {
+        Entry::App(app) => app.tile(slot),
+        Entry::Folder(folder) => folder_tile(folder, slot),
     }
 }
 
@@ -592,22 +665,88 @@ struct State {
     shelf_epoch: u64,
     window: Range<usize>,
     focus: Focus,
-    apps: Vec<App>,
-    hidden: Hidden<App>,
+    layout: Layout<App>,
+    entry_rows: HashMap<EntryKey, usize>,
+    open_folder: Option<u64>,
+    closing_folder: Option<u64>,
+    folder_focus: usize,
+    folder_title_focused: bool,
+    folder_rows: HashMap<usize, usize>,
+    folder_edit_mode: EditMode,
+    menu: Option<MenuState>,
     shelf: String,
+    shelf_active: bool,
     cached_shelf: Option<CachedShelf>,
     shelf_language: String,
     neighbor_id: u64,
     neighbor: String,
     selected: usize,
     visible: bool,
-    origin: Option<usize>,
+    edit_mode: EditMode,
+    order_dirty: bool,
     launched_app: Option<String>,
 }
 
 impl State {
+    pub(super) fn focused_app(&self) -> Option<&App> {
+        if let Some(fid) = self.open_folder {
+            return self
+                .layout
+                .folder_by_id(fid)
+                .and_then(|f| f.apps.get(self.folder_focus));
+        }
+        let Focus::App(index) = self.focus else {
+            return None;
+        };
+        self.layout.entries.get(index).and_then(Entry::as_app)
+    }
+
+    fn focused_app_mut(&mut self) -> Option<&mut App> {
+        if let Some(fid) = self.open_folder {
+            let idx = self.folder_focus;
+            return self
+                .layout
+                .folder_by_id_mut(fid)
+                .and_then(|f| f.apps.get_mut(idx));
+        }
+        let Focus::App(index) = self.focus else {
+            return None;
+        };
+        self.layout.entries.get_mut(index).and_then(Entry::as_app_mut)
+    }
+
+    fn sync_entry_row(&self, ui: &Launcher, slot: usize) {
+        if let Some(entry) = self.layout.entries.get(slot)
+            && let Some(&row) = self.entry_rows.get(&entry_key(entry))
+        {
+            ui.get_applications()
+                .set_row_data(row, entry_tile(entry, slot));
+        }
+    }
+
+    fn clear_entry_icons(entry: &mut Entry<App>, keep_folder_preview: bool) {
+        match entry {
+            Entry::App(app) => {
+                app.icon = Image::default();
+                app.loaded = false;
+            }
+            Entry::Folder(folder) => {
+                let skip = if keep_folder_preview {
+                    FOLDER_PREVIEW
+                } else {
+                    0
+                };
+                for app in folder.apps.iter_mut().skip(skip) {
+                    app.icon = Image::default();
+                    app.loaded = false;
+                }
+            }
+        }
+    }
+
     fn refresh(&mut self, ui: &Launcher) {
-        self.cancel(ui);
+        self.exit_edit(ui);
+        self.menu = None;
         ui.invoke_close_menus();
         self.visible = true;
         ui.set_active(true);
@@ -617,34 +756,78 @@ impl State {
         self.refresh_quick(ui);
 
         match self.android.apps() {
-            Ok((mut apps, hidden)) => {
+            Ok(mut layout) => {
                 let retained = match self.focus {
-                    Focus::App(index) => self.apps.get(index).and_then(|selected| {
-                        apps.iter().position(|app| app.package == selected.package)
+                    Focus::App(index) => self.layout.entries.get(index).and_then(|selected| {
+                        match selected {
+                            Entry::App(a) => layout
+                                .entries
+                                .iter()
+                                .position(|e| e.as_app().is_some_and(|x| x.package == a.package)),
+                            Entry::Folder(f) => layout.folder_index(f.id),
+                        }
                     }),
                     _ => None,
                 };
-                self.focus = self.focus.after_refresh(retained, apps.len(), true);
+                self.focus = self.focus.after_refresh(retained, layout.entries.len(), true);
                 let row = match self.focus {
                     Focus::App(i) => i / COLUMNS,
                     _ => 0,
                 };
-                let previous: std::collections::HashMap<_, _> =
-                    self.apps.iter().map(|a| (a.package.as_str(), a)).collect();
-                let range = resident(row, apps.len());
-                for slot in (0..range.start.min(COLUMNS)).chain(range) {
-                    let app = &mut apps[slot];
-                    if let Some(old) = previous
-                        .get(app.package.as_str())
-                        .filter(|old| old.revision == app.revision && old.title == app.title)
-                    {
-                        app.icon = old.icon.clone();
-                        app.loaded = old.loaded;
-                        app.color = old.color;
+                let mut previous: HashMap<String, (Image, bool, Color, i64, String)> =
+                    HashMap::new();
+                for entry in &self.layout.entries {
+                    match entry {
+                        Entry::App(a) => {
+                            previous.insert(
+                                a.package.clone(),
+                                (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
+                            );
+                        }
+                        Entry::Folder(f) => {
+                            for a in &f.apps {
+                                previous.insert(
+                                    a.package.clone(),
+                                    (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
+                                );
+                            }
+                        }
                     }
                 }
-                self.apps = apps;
-                self.hidden = hidden;
+                let reuse = |app: &mut App| {
+                    if let Some((icon, loaded, color, rev, title)) = previous.get(&app.package)
+                        && *rev == app.revision
+                        && *title == app.title
+                    {
+                        app.icon = icon.clone();
+                        app.loaded = *loaded;
+                        app.color = *color;
+                    }
+                };
+                let range = resident(row, layout.entries.len());
+                for slot in (0..range.start.min(COLUMNS)).chain(range) {
+                    match &mut layout.entries[slot] {
+                        Entry::App(app) => reuse(app),
+                        Entry::Folder(folder) => {
+                            let limit = if self.open_folder == Some(folder.id) {
+                                folder.apps.len()
+                            } else {
+                                FOLDER_PREVIEW
+                            };
+                            for app in folder.apps.iter_mut().take(limit) {
+                                reuse(app);
+                            }
+                        }
+                    }
+                }
+                if let Some(fid) = self.open_folder
+                    && let Some(folder) = layout.folder_by_id_mut(fid)
+                {
+                    for app in &mut folder.apps {
+                        reuse(app);
+                    }
+                }
+                self.layout = layout;
                 self.rebuild(ui);
                 let _ = self.save();
             }
@@ -654,7 +837,9 @@ impl State {
                     Focus::App(index) => Some(index),
                     _ => None,
                 };
-                self.focus = self.focus.after_refresh(retained, self.apps.len(), true);
+                self.focus = self
+                    .focus
+                    .after_refresh(retained, self.layout.entries.len(), true);
                 ui.set_message(self.android.text("error.apps").into());
             }
         }
@@ -666,53 +851,251 @@ impl State {
     }
 
     fn rebuild(&mut self, ui: &Launcher) {
-        // Old image jobs refer to the previous model's row IDs.
+        // Old image jobs refer to the previous model's icon IDs.
         self.catalogue += 1;
         self.window = 0..0;
-        self.selected = self.selected.min(self.apps.len().saturating_sub(1));
+        self.selected = self.selected.min(self.layout.entries.len().saturating_sub(1));
         let row = match self.focus {
             Focus::App(i) => i / COLUMNS,
             _ => 0,
         };
-        let keep = resident(row, self.apps.len());
-        let tiles: Vec<_> = self
-            .apps
-            .iter_mut()
-            .enumerate()
-            .map(|(i, a)| {
-                a.id = i;
-                if i >= COLUMNS && !keep.contains(&i) {
-                    a.icon = Image::default();
-                    a.loaded = false;
+        let keep = resident(row, self.layout.entries.len());
+        let mut next_icon_id = 0usize;
+        self.entry_rows.clear();
+        let mut tiles = Vec::with_capacity(self.layout.entries.len());
+        let open_id = self.open_folder;
+        for (i, entry) in self.layout.entries.iter_mut().enumerate() {
+            let resident_slot = i < COLUMNS || keep.contains(&i);
+            match entry {
+                Entry::App(app) => {
+                    app.id = next_icon_id;
+                    next_icon_id += 1;
+                    if !resident_slot {
+                        app.icon = Image::default();
+                        app.loaded = false;
+                    }
                 }
-                a.tile(i)
-            })
-            .collect();
+                Entry::Folder(folder) => {
+                    let is_open = open_id == Some(folder.id);
+                    for (k, app) in folder.apps.iter_mut().enumerate() {
+                        app.id = next_icon_id;
+                        next_icon_id += 1;
+                        if !is_open && (!resident_slot || k >= FOLDER_PREVIEW) {
+                            app.icon = Image::default();
+                            app.loaded = false;
+                        }
+                    }
+                }
+            }
+            self.entry_rows.insert(entry_key(entry), i);
+            tiles.push(entry_tile(entry, i));
+        }
         invalidate_grid(ui);
         ui.set_applications(ModelRc::new(VecModel::from(tiles)));
         self.prepare_shelf(ui);
-        for app in self.hidden.items_mut() {
+        for app in self.layout.hidden_items_mut() {
             app.icon = Image::default();
             app.loaded = false;
         }
         let names: Vec<slint::SharedString> = self
-            .hidden
-            .items()
+            .layout
+            .hidden_items()
             .map(|a| a.title.as_str().into())
             .collect();
         ui.set_hidden_names(ModelRc::new(VecModel::from(names)));
-        if self.apps.is_empty() {
+        if self.layout.entries.is_empty() {
             ui.set_brand(Color::from_rgb_u8(68, 102, 120));
         }
+        if let Some(fid) = self.open_folder {
+            if self.layout.folder_by_id(fid).is_some() {
+                self.rebuild_folder(ui);
+            } else {
+                self.clear_folder_immediately(ui);
+            }
+        }
+    }
+
+    fn rebuild_folder(&mut self, ui: &Launcher) {
+        let Some(fid) = self.open_folder else {
+            return;
+        };
+        let Some(folder) = self.layout.folder_by_id(fid) else {
+            return;
+        };
+        self.folder_rows.clear();
+        let mut tiles = Vec::with_capacity(folder.apps.len());
+        for (i, app) in folder.apps.iter().enumerate() {
+            self.folder_rows.insert(app.id, i);
+            tiles.push(app.tile(i));
+        }
+        self.folder_focus = self.folder_focus.min(folder.apps.len().saturating_sub(1));
+        ui.set_folder_title(folder.name.as_str().into());
+        ui.set_folder_applications(ModelRc::new(VecModel::from(tiles)));
+        ui.set_folder_open(true);
+        self.sync_folder_focus(ui);
+        self.load_next(ui);
+    }
+
+    fn sync_folder_focus(&self, ui: &Launcher) {
+        let Some(fid) = self.open_folder else {
+            ui.set_folder_focused(-1);
+            return;
+        };
+        let Some(folder) = self.layout.folder_by_id(fid) else {
+            ui.set_folder_focused(-1);
+            return;
+        };
+        if folder.apps.is_empty() {
+            ui.set_folder_focused(-1);
+            return;
+        }
+        let idx = self.folder_focus.min(folder.apps.len() - 1);
+        ui.set_folder_focused(idx as i32);
+        let hero = self
+            .folder_rows
+            .get(&folder.apps[idx].id)
+            .copied()
+            .unwrap_or(0);
+        ui.set_folder_hero(hero as i32);
+    }
+
+    fn update_folder_backdrop(&self, ui: &Launcher) {
+        let tiles: Vec<(usize, [u8; 3], bool)> = self
+            .layout
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(slot, entry)| match entry {
+                Entry::App(app) => {
+                    let c = if app.package == settings::PACKAGE {
+                        Color::from_rgb_u8(168, 174, 184)
+                    } else {
+                        app.color
+                    };
+                    (slot, [c.red(), c.green(), c.blue()], false)
+                }
+                Entry::Folder(_) => (slot, [176, 182, 194], true),
+            })
+            .collect();
+        let row = match self.focus {
+            Focus::App(i) => i / COLUMNS,
+            _ => 0,
+        };
+        let t = ui.get_tint();
+        let b = ui.get_lower_tint();
+        let bytes = render_folder_backdrop(
+            &tiles,
+            row,
+            [t.red(), t.green(), t.blue()],
+            [b.red(), b.green(), b.blue()],
+            ui.get_light_theme(),
+        );
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, BACKDROP_W, BACKDROP_H);
+        ui.set_folder_backdrop(Image::from_rgba8(buf));
+    }
+
+    fn clear_folder_immediately(&mut self, ui: &Launcher) {
+        self.open_folder = None;
+        self.closing_folder = None;
+        self.folder_rows.clear();
+        self.folder_title_focused = false;
+        self.folder_edit_mode = EditMode::Off;
+        self.sync_edit(ui);
+        ui.set_folder_title_focused(false);
+        ui.set_folder_open(false);
+        ui.set_folder_preparing(false);
+        ui.set_folder_progress(0.0);
+        ui.set_folder_home_slot(-1);
+        ui.set_folder_focused(-1);
+        ui.set_folder_backdrop(Image::default());
+        ui.set_folder_applications(ModelRc::default());
+    }
+
+    fn open_folder_by_id(&mut self, ui: &Launcher, fid: u64) {
+        let Some(slot) = self.layout.folder_index(fid) else {
+            return;
+        };
+        let reopening_same = self.closing_folder == Some(fid) && ui.get_folder_progress() > 0.0;
+        if let Some(old) = self.closing_folder.take()
+            && old != fid
+            && let Some(folder) = self.layout.folder_by_id_mut(old)
+        {
+            for app in folder.apps.iter_mut().skip(FOLDER_PREVIEW) {
+                app.icon = Image::default();
+                app.loaded = false;
+            }
+        }
+        self.open_folder = Some(fid);
+        self.folder_focus = 0;
+        self.folder_title_focused = false;
+        self.folder_edit_mode = EditMode::Off;
+        if !reopening_same {
+            ui.set_folder_progress(0.0);
+        }
+        ui.set_folder_preparing(true);
+        ui.set_folder_home_slot(slot as i32);
+        ui.set_folder_title_focused(false);
+        self.sync_edit(ui);
+        self.update_folder_backdrop(ui);
+        self.rebuild_folder(ui);
+    }
+
+    fn close_folder(&mut self, ui: &Launcher) {
+        let Some(fid) = self.open_folder.take() else {
+            return;
+        };
+        self.folder_title_focused = false;
+        ui.set_folder_title_focused(false);
+        if self.folder_edit_mode.active() {
+            let _ = self.commit_order(ui);
+            self.folder_edit_mode = EditMode::Off;
+            self.sync_edit(ui);
+        }
+        if let Some(slot) = self.layout.folder_index(fid) {
+            self.focus = Focus::App(slot);
+            ui.set_folder_home_slot(slot as i32);
+        }
+        // Snap scroll back to the top 3×3 page before caching the closing snapshot
+        // so the collapsing grid lines up with the folder tile's 3×3 preview.
+        self.folder_focus = 0;
+        ui.set_folder_focused(0);
+        // Keep folder_applications and folder_backdrop alive while the closing
+        // zoom-collapse animation plays; finish_folder_close releases them at p=0.
+        self.closing_folder = Some(fid);
+        ui.set_folder_preparing(true);
+        ui.set_folder_open(false);
+        self.sync_focus(ui);
+    }
+
+    fn finish_folder_close(&mut self, ui: &Launcher) {
+        if self.open_folder.is_some() {
+            return;
+        }
+        if let Some(fid) = self.closing_folder.take()
+            && let Some(folder) = self.layout.folder_by_id_mut(fid)
+        {
+            for app in folder.apps.iter_mut().skip(FOLDER_PREVIEW) {
+                app.icon = Image::default();
+                app.loaded = false;
+            }
+        }
+        self.folder_rows.clear();
+        ui.set_folder_backdrop(Image::default());
+        ui.set_folder_applications(ModelRc::default());
+        ui.set_folder_focused(-1);
+        ui.set_folder_home_slot(-1);
+        ui.set_folder_preparing(false);
+        ui.set_folder_progress(0.0);
     }
 
     fn prepare_shelf(&mut self, ui: &Launcher) {
         let dock: Vec<_> = self
-            .apps
+            .layout
+            .entries
             .iter()
             .take(COLUMNS)
             .filter(|_| ui.get_enable_shelf())
-            .map(|a| a.package.as_str())
+            .filter_map(|e| e.as_app().map(|a| a.package.as_str()))
             .collect();
         if self
             .cached_shelf
@@ -733,36 +1116,593 @@ impl State {
         });
     }
 
-    fn hide(&mut self, ui: &Launcher) {
-        let Focus::App(index) = self.focus else {
+    fn default_folder_name(&self) -> String {
+        let base = self.android.text("folder.default_name");
+        let exists = |candidate: &str| {
+            self.layout
+                .folders()
+                .any(|(_, f)| f.name.eq_ignore_ascii_case(candidate))
+        };
+        if !exists(&base) {
+            return base;
+        }
+        for n in 2..=99 {
+            let candidate = format!("{base} {n}");
+            if !exists(&candidate) {
+                return candidate;
+            }
+        }
+        base
+    }
+
+    fn prompt_rename_folder(&self, ui: &Launcher, fid: u64) {
+        if let Some(folder) = self.layout.folder_by_id(fid) {
+            let current = folder.name.clone();
+            let sent = self.android.call(|env, a| {
+                let name = env.new_string(&current)?;
+                env.call_method(
+                    a,
+                    "promptRenameFolder",
+                    "(JLjava/lang/String;)V",
+                    &[JValue::Long(fid as i64), JValue::Object(&name)],
+                )?
+                .v()
+            });
+            if sent.is_ok() {
+                ui.set_rename_waiting(true);
+            }
+        }
+    }
+
+    fn open_menu(&mut self, ui: &Launcher) {
+        let target = if let Some(fid) = self.open_folder {
+            if self.folder_title_focused {
+                self.prompt_rename_folder(ui, fid);
+                return;
+            }
+            let Some(folder) = self.layout.folder_by_id(fid) else {
+                return;
+            };
+            if folder.apps.is_empty() {
+                return;
+            }
+            MenuTarget::FolderApp {
+                folder_id: fid,
+                app_index: self.folder_focus.min(folder.apps.len() - 1),
+            }
+        } else {
+            let Focus::App(slot) = self.focus else {
+                return;
+            };
+            match self.layout.entries.get(slot) {
+                Some(Entry::App(_)) => MenuTarget::HomeApp(slot),
+                Some(Entry::Folder(f)) => MenuTarget::HomeFolder(f.id),
+                None => return,
+            }
+        };
+        let anchor_slot = match target {
+            MenuTarget::HomeApp(slot) => slot as i32,
+            MenuTarget::HomeFolder(_) => match self.focus {
+                Focus::App(slot) => slot as i32,
+                _ => 0,
+            },
+            MenuTarget::FolderApp { app_index, .. } => app_index as i32,
+        };
+        // The model keeps its row order while editing rearranges grid slots.
+        let tiles = if self.open_folder.is_some() {
+            ui.get_folder_applications()
+        } else {
+            ui.get_applications()
+        };
+        let Some(row) = tiles.iter().position(|tile| tile.slot == anchor_slot) else {
             return;
         };
-        if self.origin.is_some() {
+        ui.set_menu_anchor_row(row as i32);
+        ui.set_menu_anchor_slot(anchor_slot);
+        self.menu = Some(MenuState {
+            target,
+            in_move_to: false,
+            actions: Vec::new(),
+        });
+        self.render_menu(ui, 0);
+    }
+
+    fn render_menu(&mut self, ui: &Launcher, selected: usize) {
+        let Some(menu) = self.menu.as_ref() else {
+            ui.set_menu_open(false);
+            return;
+        };
+        let target = menu.target;
+        let in_move_to = menu.in_move_to;
+        let mut items: Vec<MenuEntry> = Vec::new();
+        let mut actions: Vec<MenuAction> = Vec::new();
+        let title: String;
+
+        if in_move_to {
+            title = self
+                .android
+                .text("menu.move_to")
+                .trim_end_matches('…')
+                .to_string();
+            let current_folder = match target {
+                MenuTarget::FolderApp { folder_id, .. } => {
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.home_screen").into(),
+                        submenu: false,
+                        icon: 7,
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::MoveToHome);
+                    Some(folder_id)
+                }
+                _ => None,
+            };
+            items.push(MenuEntry {
+                label: self.android.text("menu.new_folder").into(),
+                submenu: false,
+                icon: 5,
+                destructive: false,
+            });
+            actions.push(MenuAction::MoveToNewFolder);
+            for (_, folder) in self.layout.folders() {
+                if Some(folder.id) == current_folder {
+                    continue;
+                }
+                items.push(MenuEntry {
+                    label: folder.name.as_str().into(),
+                    submenu: false,
+                    icon: 6,
+                    destructive: false,
+                });
+                actions.push(MenuAction::MoveToFolder(folder.id));
+            }
+        } else {
+            match target {
+                MenuTarget::HomeApp(slot) => {
+                    let Some(app) = self.layout.entries.get(slot).and_then(Entry::as_app) else {
+                        self.menu = None;
+                        ui.set_menu_open(false);
+                        return;
+                    };
+                    title = app.title.clone();
+                    let edit_active = self.edit_mode.active();
+                    items.push(MenuEntry {
+                        label: self
+                            .android
+                            .text(if edit_active {
+                                "menu.done_editing"
+                            } else {
+                                "menu.move"
+                            })
+                            .into(),
+                        submenu: false,
+                        icon: if edit_active { 2 } else { 1 },
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::EditHome(!edit_active));
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.move_to").into(),
+                        submenu: true,
+                        icon: 0,
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::OpenMoveTo);
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.hide").into(),
+                        submenu: false,
+                        icon: 3,
+                        destructive: true,
+                    });
+                    actions.push(MenuAction::Hide);
+                }
+                MenuTarget::HomeFolder(fid) => {
+                    let Some(folder) = self.layout.folder_by_id(fid) else {
+                        self.menu = None;
+                        ui.set_menu_open(false);
+                        return;
+                    };
+                    title = folder.name.clone();
+                    let edit_active = self.edit_mode.active();
+                    items.push(MenuEntry {
+                        label: self
+                            .android
+                            .text(if edit_active {
+                                "menu.done_editing"
+                            } else {
+                                "menu.move"
+                            })
+                            .into(),
+                        submenu: false,
+                        icon: if edit_active { 2 } else { 1 },
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::EditHome(!edit_active));
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.rename_folder").into(),
+                        submenu: false,
+                        icon: 4,
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::RenameFolder(fid));
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.ungroup_folder").into(),
+                        submenu: false,
+                        icon: 3,
+                        destructive: true,
+                    });
+                    actions.push(MenuAction::UngroupFolder(fid));
+                }
+                MenuTarget::FolderApp {
+                    folder_id,
+                    app_index,
+                } => {
+                    let Some(app) = self
+                        .layout
+                        .folder_by_id(folder_id)
+                        .and_then(|f| f.apps.get(app_index))
+                    else {
+                        self.menu = None;
+                        ui.set_menu_open(false);
+                        return;
+                    };
+                    title = app.title.clone();
+                    let edit_active = self.folder_edit_mode.active();
+                    items.push(MenuEntry {
+                        label: self
+                            .android
+                            .text(if edit_active {
+                                "menu.done_editing"
+                            } else {
+                                "menu.move"
+                            })
+                            .into(),
+                        submenu: false,
+                        icon: if edit_active { 2 } else { 1 },
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::EditHome(!edit_active));
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.move_to").into(),
+                        submenu: true,
+                        icon: 0,
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::OpenMoveTo);
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.rename_folder").into(),
+                        submenu: false,
+                        icon: 4,
+                        destructive: false,
+                    });
+                    actions.push(MenuAction::RenameFolder(folder_id));
+                    items.push(MenuEntry {
+                        label: self.android.text("menu.hide").into(),
+                        submenu: false,
+                        icon: 3,
+                        destructive: true,
+                    });
+                    actions.push(MenuAction::Hide);
+                }
+            }
+        }
+
+        if let Some(menu) = self.menu.as_mut() {
+            menu.actions = actions;
+        }
+        let max_idx = items.len().saturating_sub(1);
+        let fresh = !ui.get_menu_open();
+        ui.set_menu_title(title.into());
+        ui.set_menu_has_back(in_move_to);
+        ui.set_menu_items(ModelRc::new(VecModel::from(items)));
+        ui.set_menu_index(selected.min(max_idx) as i32);
+        if fresh && (ui.get_glass_ready() || ui.get_enable_glass()) && ui.get_menu_progress() == 0.0 {
+            ui.set_menu_capturing(true);
+        }
+        ui.set_menu_open(true);
+        ui.window().request_redraw();
+    }
+
+    fn dismiss_menu(&mut self, ui: &Launcher) {
+        self.menu = None;
+        ui.invoke_close_menus();
+        ui.window().request_redraw();
+    }
+
+    fn clear_menu_immediately(&mut self, ui: &Launcher) {
+        self.menu = None;
+        ui.set_menu_items(ModelRc::new(VecModel::from(Vec::<MenuEntry>::new())));
+        ui.set_menu_progress(0.0);
+        ui.set_menu_glass(Image::default());
+        ui.invoke_close_menus();
+    }
+
+    fn finish_menu_close(&mut self, ui: &Launcher) {
+        if !ui.get_menu_open() {
+            ui.set_menu_items(ModelRc::new(VecModel::from(Vec::<MenuEntry>::new())));
+            ui.set_menu_glass(Image::default());
+        }
+    }
+
+    fn menu_back(&mut self, ui: &Launcher) {
+        if let Some(menu) = self.menu.as_mut()
+            && menu.in_move_to
+        {
+            menu.in_move_to = false;
+            self.render_menu(ui, 1);
             return;
         }
-        let Some(hidden_index) = self.hidden.hide(&mut self.apps, index) else {
+        self.dismiss_menu(ui);
+    }
+
+    fn menu_choose(&mut self, ui: &Launcher, index: usize) {
+        let Some((target, action)) = self
+            .menu
+            .as_ref()
+            .and_then(|m| m.actions.get(index).copied().map(|a| (m.target, a)))
+        else {
+            self.clear_menu_immediately(ui);
+            return;
+        };
+
+        if matches!(action, MenuAction::OpenMoveTo) {
+            if let Some(menu) = self.menu.as_mut() {
+                menu.in_move_to = true;
+            }
+            self.render_menu(ui, 0);
+            return;
+        }
+
+        self.clear_menu_immediately(ui);
+        ui.set_message("".into());
+
+        match action {
+            MenuAction::OpenMoveTo => (),
+            MenuAction::EditHome(begin) => {
+                if self.open_folder.is_some() {
+                    if begin {
+                        self.folder_edit_mode = EditMode::Grabbed;
+                        self.sync_edit(ui);
+                    } else {
+                        self.exit_folder_edit(ui);
+                    }
+                } else if begin {
+                    if matches!(self.focus, Focus::App(_)) {
+                        self.edit_mode = EditMode::Grabbed;
+                        self.sync_edit(ui);
+                    }
+                } else {
+                    self.exit_edit(ui);
+                    self.sync_focus(ui);
+                }
+            }
+            MenuAction::Hide => match target {
+                MenuTarget::HomeApp(slot) => self.hide_home(ui, slot),
+                MenuTarget::FolderApp {
+                    folder_id,
+                    app_index,
+                } => self.hide_in_folder(ui, folder_id, app_index),
+                MenuTarget::HomeFolder(_) => (),
+            },
+            MenuAction::RenameFolder(fid) => self.prompt_rename_folder(ui, fid),
+            MenuAction::UngroupFolder(fid) => {
+                if let Some(slot) = self.layout.ungroup_folder(fid, COLUMNS) {
+                    if self.open_folder == Some(fid) {
+                        self.clear_folder_immediately(ui);
+                    }
+                    if self.edit_mode.active() {
+                        self.edit_mode = EditMode::Browsing;
+                    }
+                    self.sync_edit(ui);
+                    self.focus = Focus::App(slot);
+                    self.order_dirty = true;
+                    let _ = self.commit_order(ui);
+                    self.rebuild(ui);
+                    self.sync_focus(ui);
+                }
+            }
+            MenuAction::MoveToNewFolder => {
+                let name = self.default_folder_name();
+                match target {
+                    MenuTarget::HomeApp(slot) => {
+                        if let Some((_fid, folder_slot)) =
+                            self.layout.create_folder_from_home(slot, name, COLUMNS)
+                        {
+                            if self.edit_mode.active() {
+                                self.edit_mode = EditMode::Browsing;
+                                self.sync_edit(ui);
+                            }
+                            self.focus = Focus::App(folder_slot);
+                            self.order_dirty = true;
+                            let _ = self.commit_order(ui);
+                            self.rebuild(ui);
+                            self.sync_focus(ui);
+                        }
+                    }
+                    MenuTarget::FolderApp {
+                        folder_id,
+                        app_index,
+                    } => {
+                        if let Some((new_fid, dissolved)) = self
+                            .layout
+                            .move_folder_app_to_new_folder(folder_id, app_index, name, COLUMNS)
+                        {
+                            if dissolved {
+                                self.clear_folder_immediately(ui);
+                                if let Some(slot) = self.layout.folder_index(new_fid) {
+                                    self.focus = Focus::App(slot);
+                                }
+                            } else if self.folder_edit_mode.active() {
+                                self.folder_edit_mode = EditMode::Browsing;
+                                self.sync_edit(ui);
+                            }
+                            self.order_dirty = true;
+                            let _ = self.commit_order(ui);
+                            self.rebuild(ui);
+                            self.sync_focus(ui);
+                        }
+                    }
+                    MenuTarget::HomeFolder(_) => (),
+                }
+            }
+            MenuAction::MoveToFolder(dst_fid) => match target {
+                MenuTarget::HomeApp(slot) => {
+                    if let Some(folder_slot) =
+                        self.layout.move_home_app_to_folder(slot, dst_fid, COLUMNS)
+                    {
+                        if self.edit_mode.active() {
+                            self.edit_mode = EditMode::Browsing;
+                            self.sync_edit(ui);
+                        }
+                        self.focus = Focus::App(folder_slot);
+                        self.order_dirty = true;
+                        let _ = self.commit_order(ui);
+                        self.rebuild(ui);
+                        self.sync_focus(ui);
+                    }
+                }
+                MenuTarget::FolderApp {
+                    folder_id,
+                    app_index,
+                } => {
+                    if let Some(dissolved) =
+                        self.layout
+                            .move_folder_app_to_folder(folder_id, app_index, dst_fid)
+                    {
+                        if dissolved {
+                            self.clear_folder_immediately(ui);
+                            if let Some(slot) = self.layout.folder_index(dst_fid) {
+                                self.focus = Focus::App(slot);
+                            }
+                        } else if self.folder_edit_mode.active() {
+                            self.folder_edit_mode = EditMode::Browsing;
+                            self.sync_edit(ui);
+                        }
+                        self.order_dirty = true;
+                        let _ = self.commit_order(ui);
+                        self.rebuild(ui);
+                        self.sync_focus(ui);
+                    }
+                }
+                MenuTarget::HomeFolder(_) => (),
+            },
+            MenuAction::MoveToHome => {
+                if let MenuTarget::FolderApp {
+                    folder_id,
+                    app_index,
+                } = target
+                    && let Some((home_slot, dissolved)) = self
+                        .layout
+                        .move_folder_app_to_home(folder_id, app_index, COLUMNS)
+                {
+                    if dissolved {
+                        self.clear_folder_immediately(ui);
+                        self.focus = Focus::App(home_slot);
+                    } else if self.folder_edit_mode.active() {
+                        self.folder_edit_mode = EditMode::Browsing;
+                        self.sync_edit(ui);
+                    }
+                    self.order_dirty = true;
+                    let _ = self.commit_order(ui);
+                    self.rebuild(ui);
+                    self.sync_focus(ui);
+                }
+            }
+        }
+    }
+
+    fn poll_rename(&mut self, ui: &Launcher) {
+        let renamed = self
+            .android
+            .call(|env, a| {
+                let value = JString::from(
+                    env.call_method(a, "takeRenamedFolder", "()Ljava/lang/String;", &[])?
+                        .l()?,
+                );
+                Ok(String::from(env.get_string(&value)?))
+            })
+            .unwrap_or_default();
+        if let Some((id_str, new_name)) = renamed.split_once('\t')
+            && let Ok(fid) = id_str.parse::<u64>()
+            && self.layout.rename_folder(fid, new_name)
+        {
+            self.order_dirty = true;
+            let _ = self.commit_order(ui);
+            if let Some(slot) = self.layout.folder_index(fid) {
+                invalidate_grid(ui);
+                self.sync_entry_row(ui, slot);
+            }
+            if self.open_folder == Some(fid)
+                && let Some(folder) = self.layout.folder_by_id(fid)
+            {
+                ui.set_folder_title(folder.name.as_str().into());
+            }
+        }
+        let active = self
+            .android
+            .call(|env, a| env.call_method(a, "renameActive", "()Z", &[])?.z())
+            .unwrap_or(false);
+        ui.set_rename_waiting(active);
+    }
+
+    fn hide_home(&mut self, ui: &Launcher, index: usize) {
+        let Some(hidden_index) = self.layout.hide_home_app(index, COLUMNS) else {
             return;
         };
         if self.save().is_err() {
-            self.hidden.restore(&mut self.apps, hidden_index);
+            self.layout.restore_hidden(hidden_index, COLUMNS);
             ui.set_message(self.android.text("error.hide").into());
             return;
         }
-        self.focus = if self.apps.is_empty() {
+        self.order_dirty = false;
+        self.focus = if self.layout.entries.is_empty() {
+            if self.edit_mode.active() {
+                self.edit_mode = EditMode::Off;
+                self.sync_edit(ui);
+            }
             Focus::Profile
         } else {
-            Focus::App(index.min(self.apps.len() - 1))
+            if self.edit_mode.active() {
+                self.edit_mode = EditMode::Browsing;
+                self.sync_edit(ui);
+            }
+            Focus::App(index.min(self.layout.entries.len() - 1))
         };
         self.rebuild(ui);
         self.sync_focus(ui);
     }
 
-    fn restore(&mut self, ui: &Launcher, index: usize) {
-        let Some(slot) = self.hidden.restore(&mut self.apps, index) else {
+    fn hide_in_folder(&mut self, ui: &Launcher, folder_id: u64, app_index: usize) {
+        let Some((hidden_index, dissolved)) = self.layout.hide_folder_app(folder_id, app_index)
+        else {
             return;
         };
         if self.save().is_err() {
-            self.hidden.hide(&mut self.apps, slot);
+            self.layout.restore_hidden(hidden_index, COLUMNS);
+            ui.set_message(self.android.text("error.hide").into());
+            return;
+        }
+        self.order_dirty = false;
+        if dissolved {
+            self.clear_folder_immediately(ui);
+            self.focus = if self.layout.entries.is_empty() {
+                Focus::Profile
+            } else {
+                Focus::App(self.selected.min(self.layout.entries.len() - 1))
+            };
+        } else if self.folder_edit_mode.active() {
+            self.folder_edit_mode = EditMode::Browsing;
+            self.sync_edit(ui);
+        }
+        self.rebuild(ui);
+        self.sync_focus(ui);
+    }
+
+    fn restore(&mut self, ui: &Launcher, index: usize) {
+        let Some(slot) = self.layout.restore_hidden(index, COLUMNS) else {
+            return;
+        };
+        if self.save().is_err() {
+            self.layout.hide_home_app(slot, COLUMNS);
             ui.set_message(self.android.text("error.restore").into());
             return;
         }
@@ -771,7 +1711,9 @@ impl State {
             self.selected = (self.selected + 1).min(COLUMNS - 1);
         }
         self.rebuild(ui);
-        ui.set_hidden_index(index.min(self.hidden.items().len().saturating_sub(1)) as i32);
+        ui.set_hidden_index(
+            index.min(self.layout.hidden_items().len().saturating_sub(1)) as i32,
+        );
         self.sync_focus(ui);
     }
 
@@ -779,13 +1721,48 @@ impl State {
         if self.loader.busy || !self.visible {
             return;
         }
-        let entries: Vec<_> = priority(self.window.clone(), self.selected)
-            .chain(0..self.window.start.min(COLUMNS))
-            .map(|slot| &self.apps[slot])
-            .filter(|app| !app.loaded && app.package != settings::PACKAGE)
-            .take(3)
-            .map(|a| (a.id, a.entry.clone()))
-            .collect();
+        let mut entries: Vec<(usize, GlobalRef)> = Vec::with_capacity(3);
+        if let Some(fid) = self.open_folder
+            && let Some(folder) = self.layout.folder_by_id(fid)
+        {
+            for app in &folder.apps {
+                if entries.len() >= 3 {
+                    break;
+                }
+                if !app.loaded && app.package != settings::PACKAGE {
+                    entries.push((app.id, app.entry.clone()));
+                }
+            }
+        }
+        if entries.len() < 3 {
+            'outer: for slot in
+                priority(self.window.clone(), self.selected).chain(0..self.window.start.min(COLUMNS))
+            {
+                let Some(entry) = self.layout.entries.get(slot) else {
+                    continue;
+                };
+                match entry {
+                    Entry::App(app) => {
+                        if !app.loaded && app.package != settings::PACKAGE {
+                            entries.push((app.id, app.entry.clone()));
+                            if entries.len() >= 3 {
+                                break 'outer;
+                            }
+                        }
+                    }
+                    Entry::Folder(folder) => {
+                        for app in folder.apps.iter().take(FOLDER_PREVIEW) {
+                            if !app.loaded && app.package != settings::PACKAGE {
+                                entries.push((app.id, app.entry.clone()));
+                                if entries.len() >= 3 {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !entries.is_empty() {
             self.loader.submit(ui, self.catalogue, Job::Icons(entries));
         }
@@ -853,28 +1830,70 @@ impl State {
         match result {
             Output::Icons(batch) if self.catalogue == epoch => {
                 let model = ui.get_applications();
+                let folder_model = ui.get_folder_applications();
+                let open_id = self.open_folder;
                 invalidate_grid(ui);
-                for (id, icon) in batch {
-                    // Dragging can move an app between submission and completion.
-                    let Some(slot) = self
-                        .window
-                        .clone()
-                        .chain(0..self.window.start.min(COLUMNS))
-                        .find(|&i| self.apps[i].id == id)
-                    else {
-                        continue;
-                    };
-                    let app = &mut self.apps[slot];
-                    if app.loaded {
-                        continue;
-                    }
-                    app.loaded = true;
-                    if let Some((pixels, [r, g, b])) = icon {
-                        app.icon = pixels.into_image();
-                        app.color = Color::from_rgb_u8(r, g, b);
-                        model.set_row_data(id, app.tile(slot));
-                        if app.package == self.shelf {
-                            ui.set_brand(app.color);
+                for (id, mut icon) in batch {
+                    for slot in 0..self.layout.entries.len() {
+                        let key = entry_key(&self.layout.entries[slot]);
+                        let row = self.entry_rows.get(&key).copied();
+                        let mut matched = false;
+                        let mut brand_update = None;
+                        let mut folder_app_update = None;
+                        let mut refresh_home = false;
+                        match &mut self.layout.entries[slot] {
+                            Entry::App(app) if app.id == id => {
+                                matched = true;
+                                if !app.loaded {
+                                    app.loaded = true;
+                                    if let Some((pixels, [r, g, b])) = icon.take() {
+                                        app.icon = pixels.into_image();
+                                        app.color = Color::from_rgb_u8(r, g, b);
+                                        refresh_home = true;
+                                        if app.package == self.shelf {
+                                            brand_update = Some(app.color);
+                                        }
+                                    }
+                                }
+                            }
+                            Entry::Folder(folder) => {
+                                if let Some((k, app)) = folder
+                                    .apps
+                                    .iter_mut()
+                                    .enumerate()
+                                    .find(|(_, a)| a.id == id)
+                                {
+                                    matched = true;
+                                    if !app.loaded {
+                                        app.loaded = true;
+                                        if let Some((pixels, [r, g, b])) = icon.take() {
+                                            app.icon = pixels.into_image();
+                                            app.color = Color::from_rgb_u8(r, g, b);
+                                            if k < FOLDER_PREVIEW {
+                                                refresh_home = true;
+                                            }
+                                            if open_id == Some(folder.id) {
+                                                folder_app_update = Some((app.id, k, app.tile(k)));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => (),
+                        }
+                        if matched {
+                            if refresh_home && let Some(r) = row {
+                                model.set_row_data(r, entry_tile(&self.layout.entries[slot], slot));
+                            }
+                            if let Some(color) = brand_update {
+                                ui.set_brand(color);
+                            }
+                            if let Some((app_id, _k, tile)) = folder_app_update
+                                && let Some(&frow) = self.folder_rows.get(&app_id)
+                            {
+                                folder_model.set_row_data(frow, tile);
+                            }
+                            break;
                         }
                     }
                 }
@@ -953,17 +1972,42 @@ impl State {
         self.load_next(ui);
     }
 
-    fn relocate(&mut self, ui: &Launcher, from: usize, to: usize) {
+    fn relocate_home_ui(&mut self, ui: &Launcher, from: usize, to: usize) -> Option<usize> {
+        let next = self.layout.relocate_home(from, to, COLUMNS)?;
         invalidate_grid(ui);
-        crate::grid::relocate(&mut self.apps, from, to);
         let model = ui.get_applications();
-        for i in from.min(to)..=from.max(to) {
-            let app = &mut self.apps[i];
+        for i in 0..self.layout.entries.len() {
             if i >= COLUMNS && !self.window.contains(&i) {
-                app.loaded = false;
-                app.icon = Image::default();
+                Self::clear_entry_icons(&mut self.layout.entries[i], false);
             }
-            model.set_row_data(app.id, app.tile(i));
+            if let Some(&row) = self.entry_rows.get(&entry_key(&self.layout.entries[i])) {
+                model.set_row_data(row, entry_tile(&self.layout.entries[i], i));
+            }
+        }
+        Some(next)
+    }
+
+    fn relocate_folder_ui(&mut self, ui: &Launcher, from: usize, to: usize) {
+        let Some(fid) = self.open_folder else {
+            return;
+        };
+        let Some(folder_slot) = self.layout.folder_index(fid) else {
+            return;
+        };
+        let Some(folder) = self.layout.entries[folder_slot].as_folder_mut() else {
+            return;
+        };
+        crate::grid::relocate(&mut folder.apps, from, to);
+        let fmodel = ui.get_folder_applications();
+        for i in from.min(to)..=from.max(to) {
+            let app = &folder.apps[i];
+            if let Some(&row) = self.folder_rows.get(&app.id) {
+                fmodel.set_row_data(row, app.tile(i));
+            }
+        }
+        if from.min(to) < FOLDER_PREVIEW {
+            invalidate_grid(ui);
+            self.sync_entry_row(ui, folder_slot);
         }
     }
 
@@ -977,7 +2021,7 @@ impl State {
             _ => 0,
         };
         let next = if self.visible {
-            resident(row, self.apps.len())
+            resident(row, self.layout.entries.len())
         } else {
             0..0
         };
@@ -988,28 +2032,42 @@ impl State {
             // Keep the six Dock textures through the full scroll animation.
             // Stop still releases every texture, including the pinned row.
             if !self.visible {
-                for app in self.apps.iter_mut().take(COLUMNS) {
-                    app.icon = Image::default();
-                    app.loaded = false;
-                    model.set_row_data(app.id, app.tile(app.id));
+                for slot in 0..self.layout.entries.len().min(COLUMNS) {
+                    Self::clear_entry_icons(&mut self.layout.entries[slot], false);
+                    if let Some(&r) = self
+                        .entry_rows
+                        .get(&entry_key(&self.layout.entries[slot]))
+                    {
+                        model.set_row_data(r, entry_tile(&self.layout.entries[slot], slot));
+                    }
                 }
             }
+            let entry_len = self.layout.entries.len();
             for slot in self
                 .window
                 .clone()
-                .filter(|i| *i >= COLUMNS && !next.contains(i))
+                .filter(|i| *i >= COLUMNS && !next.contains(i) && *i < entry_len)
             {
-                let app = &mut self.apps[slot];
-                app.icon = Image::default();
-                app.loaded = false;
-                model.set_row_data(app.id, app.tile(slot));
+                let is_open_folder = self.layout.entries[slot]
+                    .as_folder()
+                    .is_some_and(|f| self.open_folder == Some(f.id));
+                if !is_open_folder {
+                    Self::clear_entry_icons(&mut self.layout.entries[slot], false);
+                    if let Some(&r) = self
+                        .entry_rows
+                        .get(&entry_key(&self.layout.entries[slot]))
+                    {
+                        model.set_row_data(r, entry_tile(&self.layout.entries[slot], slot));
+                    }
+                }
             }
             self.window = next;
         }
         if let Focus::App(i) = self.focus {
             self.selected = i;
         }
-        let app = self.apps.get(self.selected);
+        let selected_entry = self.layout.entries.get(self.selected);
+        let app = selected_entry.and_then(Entry::as_app);
         let pkg = app
             .filter(|_| self.visible && row == 0)
             .map(|a| a.package.as_str())
@@ -1049,24 +2107,28 @@ impl State {
             }
             let query =
                 allowed && (resumed || cached.is_none_or(|m| m.fetched.elapsed().as_secs() >= 60));
-            let permission_needed = self
-                .android
-                .call(|env, activity| {
-                    let name = env.new_string(if query { pkg } else { "" })?;
-                    env.call_method(
-                        activity,
-                        "requestShelf",
-                        "(Ljava/lang/String;JZZ)Z",
-                        &[
-                            JValue::Object(&name),
-                            JValue::Long(self.shelf_epoch as i64),
-                            JValue::Bool(cached.is_some() as u8),
-                            JValue::Bool(resumed as u8),
-                        ],
-                    )?
-                    .z()
-                })
-                .ok();
+            let permission_needed = if query || self.shelf_active {
+                self.shelf_active = query;
+                self.android
+                    .call(|env, activity| {
+                        let name = env.new_string(if query { pkg } else { "" })?;
+                        env.call_method(
+                            activity,
+                            "requestShelf",
+                            "(Ljava/lang/String;JZZ)Z",
+                            &[
+                                JValue::Object(&name),
+                                JValue::Long(self.shelf_epoch as i64),
+                                JValue::Bool(cached.is_some() as u8),
+                                JValue::Bool(resumed as u8),
+                            ],
+                        )?
+                        .z()
+                    })
+                    .ok()
+            } else {
+                Some(false)
+            };
             ui.set_offer_listings(permission_needed == Some(true));
             if !allowed && !pkg.is_empty() {
                 self.cached_shelf = None;
@@ -1078,12 +2140,15 @@ impl State {
                 } else {
                     app.unwrap().color
                 });
-                if changed {
+                if changed && (ui.get_enable_shelf() || !ui.get_custom_wall()) {
                     ui.invoke_reveal();
                 }
             }
         }
-        ui.set_hero(app.map_or(0, |a| a.id as i32));
+        let hero_row = selected_entry
+            .and_then(|e| self.entry_rows.get(&entry_key(e)).copied())
+            .unwrap_or(0);
+        ui.set_hero(hero_row as i32);
         if row == 0 {
             ui.set_column(self.selected as i32);
         }
@@ -1102,7 +2167,7 @@ impl State {
     }
 
     fn save(&self) -> JniResult<()> {
-        let order = self.hidden.order(&self.apps, |a| &a.package);
+        let order = self.layout.serialize(|a| &a.package);
         self.android.call(|env, a| {
             let value = env.new_string(order)?;
             env.call_method(
@@ -1115,12 +2180,50 @@ impl State {
         })
     }
 
-    fn cancel(&mut self, ui: &Launcher) {
-        if let (Some(from), Focus::App(i)) = (self.origin.take(), self.focus) {
-            self.relocate(ui, i, from);
-            self.focus = Focus::App(from);
+    fn sync_edit(&self, ui: &Launcher) {
+        ui.set_editing(self.edit_mode.active());
+        ui.set_moving(self.edit_mode.grabbed());
+        ui.set_folder_editing(self.folder_edit_mode.active());
+        ui.set_folder_moving(self.folder_edit_mode.grabbed());
+    }
+
+    fn commit_order(&mut self, ui: &Launcher) -> bool {
+        if !self.order_dirty {
+            return true;
         }
-        ui.set_moving(false);
+        if self.save().is_ok() {
+            self.order_dirty = false;
+            self.prepare_shelf(ui);
+            true
+        } else {
+            ui.set_message(self.android.text("error.order").into());
+            false
+        }
+    }
+
+    fn exit_edit(&mut self, ui: &Launcher) {
+        let mut changed = false;
+        if self.edit_mode.active() {
+            let _ = self.commit_order(ui);
+            self.edit_mode = EditMode::Off;
+            changed = true;
+        }
+        if self.folder_edit_mode.active() {
+            let _ = self.commit_order(ui);
+            self.folder_edit_mode = EditMode::Off;
+            changed = true;
+        }
+        if changed {
+            self.sync_edit(ui);
+        }
+    }
+
+    fn exit_folder_edit(&mut self, ui: &Launcher) {
+        if self.folder_edit_mode.active() {
+            let _ = self.commit_order(ui);
+            self.folder_edit_mode = EditMode::Off;
+            self.sync_edit(ui);
+        }
     }
 
     fn finish_close(&mut self, ui: &Launcher) {
@@ -1137,20 +2240,47 @@ impl State {
             _ => 0,
         };
         let start = row * COLUMNS;
-        let end = ((row + 1) * COLUMNS).min(self.apps.len());
+        let end = ((row + 1) * COLUMNS).min(self.layout.entries.len());
         let model = ui.get_applications();
         for slot in start..end {
-            let app = &mut self.apps[slot];
-            if !app.loaded && app.package != settings::PACKAGE {
-                if let Ok(Some((pixels, [r, g, b]))) = load_icon(&self.android, &app.entry) {
-                    app.icon = pixels.into_image();
-                    app.color = Color::from_rgb_u8(r, g, b);
-                    app.loaded = true;
-                    model.set_row_data(app.id, app.tile(slot));
-                    if app.package == self.shelf {
-                        ui.set_brand(app.color);
+            let key = entry_key(&self.layout.entries[slot]);
+            let mut updated = false;
+            let mut brand_update = None;
+            match &mut self.layout.entries[slot] {
+                Entry::App(app) => {
+                    if !app.loaded && app.package != settings::PACKAGE {
+                        if let Ok(Some((pixels, [r, g, b]))) = load_icon(&self.android, &app.entry)
+                        {
+                            app.icon = pixels.into_image();
+                            app.color = Color::from_rgb_u8(r, g, b);
+                            app.loaded = true;
+                            updated = true;
+                            if app.package == self.shelf {
+                                brand_update = Some(app.color);
+                            }
+                        }
                     }
                 }
+                Entry::Folder(folder) => {
+                    for app in folder.apps.iter_mut().take(FOLDER_PREVIEW) {
+                        if !app.loaded && app.package != settings::PACKAGE {
+                            if let Ok(Some((pixels, [r, g, b]))) =
+                                load_icon(&self.android, &app.entry)
+                            {
+                                app.icon = pixels.into_image();
+                                app.color = Color::from_rgb_u8(r, g, b);
+                                app.loaded = true;
+                                updated = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if updated && let Some(&r) = self.entry_rows.get(&key) {
+                model.set_row_data(r, entry_tile(&self.layout.entries[slot], slot));
+            }
+            if let Some(color) = brand_update {
+                ui.set_brand(color);
             }
         }
         self.window = start..end;
@@ -1168,35 +2298,57 @@ impl State {
         {
             return;
         }
-        let Focus::App(index) = self.focus else {
-            return;
+        let open_id = self.open_folder;
+        let folder_idx = self.folder_focus;
+        let home_idx = match self.focus {
+            Focus::App(i) => Some(i),
+            _ => None,
         };
-        let Some(app) = self.apps.get_mut(index) else {
+        let android = self.android.clone();
+        let shelf = self.shelf.clone();
+        let Some(app) = self.focused_app_mut() else {
             return;
         };
         if app.package != package || app.package == settings::PACKAGE {
             return;
         }
-        // On ES 2, Stop cleared all tile icons to save background RAM.
-        // Reload only the returning tile's icon so Frame 1 shows it immediately.
+        let mut reloaded = false;
+        let mut brand_update = None;
         if !app.loaded {
-            if let Ok(Some((pixels, [r, g, b]))) = load_icon(&self.android, &app.entry) {
+            if let Ok(Some((pixels, [r, g, b]))) = load_icon(&android, &app.entry) {
                 app.icon = pixels.into_image();
                 app.color = Color::from_rgb_u8(r, g, b);
                 app.loaded = true;
-                let model = ui.get_applications();
-                model.set_row_data(app.id, app.tile(index));
-                if app.package == self.shelf {
-                    ui.set_brand(app.color);
+                reloaded = true;
+                if app.package == shelf {
+                    brand_update = Some(app.color);
                 }
+            }
+        }
+        let icon = app.icon.clone();
+        let color = app.color;
+        let app_id = app.id;
+        let tile = app.tile(if open_id.is_some() {
+            folder_idx
+        } else {
+            home_idx.unwrap_or(0)
+        });
+        if reloaded {
+            if open_id.is_some() {
+                if let Some(&frow) = self.folder_rows.get(&app_id) {
+                    ui.get_folder_applications().set_row_data(frow, tile);
+                }
+            } else if let Some(slot) = home_idx {
+                self.sync_entry_row(ui, slot);
+            }
+            if let Some(c) = brand_update {
+                ui.set_brand(c);
             }
         }
         ui.set_launch_face(
             ui.get_masks()
                 .row_data(4)
-                .and_then(|mask| {
-                    i_slint_renderer_skia::composite_banner(&app.icon, &mask, app.color)
-                })
+                .and_then(|mask| i_slint_renderer_skia::composite_banner(&icon, &mask, color))
                 .unwrap_or_default(),
         );
         ui.set_transition_progress(0.85);
@@ -1209,13 +2361,63 @@ impl State {
         if ui.get_closing() {
             self.finish_close(ui);
         }
-        if self.origin.is_some() {
-            if self.save().is_ok() {
-                self.prepare_shelf(ui);
-                self.origin = None;
-                ui.set_moving(false);
-            } else {
-                ui.set_message(self.android.text("error.order").into());
+        if let Some(fid) = self.open_folder {
+            if self.folder_title_focused {
+                self.prompt_rename_folder(ui, fid);
+                return;
+            }
+            if self.folder_edit_mode.active() {
+                if self.folder_edit_mode.grabbed() {
+                    if self.commit_order(ui) {
+                        self.folder_edit_mode = self.folder_edit_mode.toggle_grab();
+                        self.sync_edit(ui);
+                    }
+                } else {
+                    self.folder_edit_mode = self.folder_edit_mode.toggle_grab();
+                    self.sync_edit(ui);
+                }
+                return;
+            }
+            ui.set_message("".into());
+            let app = self
+                .layout
+                .folder_by_id(fid)
+                .and_then(|f| f.apps.get(self.folder_focus));
+            if let Some(app) = app {
+                if app.package == settings::PACKAGE {
+                    self.open_settings(ui, true);
+                    if ui.get_settings_title().is_empty() {
+                        return;
+                    }
+                } else {
+                    ui.set_launch_face(
+                        ui.get_masks()
+                            .row_data(4)
+                            .and_then(|mask| {
+                                i_slint_renderer_skia::composite_banner(
+                                    &app.icon, &mask, app.color,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    );
+                }
+                ui.set_transition_progress(0.0);
+                ui.set_preparing_transition(true);
+                ui.set_captured(false);
+                ui.set_launching(true);
+                return;
+            }
+            return;
+        }
+        if self.edit_mode.active() {
+            if self.edit_mode.grabbed() {
+                if self.commit_order(ui) {
+                    self.edit_mode = self.edit_mode.toggle_grab();
+                    self.sync_edit(ui);
+                }
+            } else if matches!(self.focus, Focus::App(_)) {
+                self.edit_mode = self.edit_mode.toggle_grab();
+                self.sync_edit(ui);
             }
             return;
         }
@@ -1247,31 +2449,37 @@ impl State {
         }
         match self.focus {
             Focus::App(index) => {
-                if let Some(app) = self.apps.get(index) {
-                    if app.package == settings::PACKAGE {
-                        // Resolve the menu before the transition starts. It shares
-                        // the launcher window and needs no Android intent.
-                        self.open_settings(ui, true);
-                        if ui.get_settings_title().is_empty() {
-                            return;
-                        }
-                    } else {
-                        ui.set_launch_face(
-                            ui.get_masks()
-                                .row_data(4)
-                                .and_then(|mask| {
-                                    i_slint_renderer_skia::composite_banner(
-                                        &app.icon, &mask, app.color,
-                                    )
-                                })
-                                .unwrap_or_default(),
-                        );
+                match self.layout.entries.get(index) {
+                    Some(Entry::Folder(folder)) => {
+                        let fid = folder.id;
+                        self.open_folder_by_id(ui, fid);
+                        return;
                     }
-                    ui.set_transition_progress(0.0);
-                    ui.set_preparing_transition(true);
-                    ui.set_captured(false);
-                    ui.set_launching(true);
-                    return;
+                    Some(Entry::App(app)) => {
+                        if app.package == settings::PACKAGE {
+                            self.open_settings(ui, true);
+                            if ui.get_settings_title().is_empty() {
+                                return;
+                            }
+                        } else {
+                            ui.set_launch_face(
+                                ui.get_masks()
+                                    .row_data(4)
+                                    .and_then(|mask| {
+                                        i_slint_renderer_skia::composite_banner(
+                                            &app.icon, &mask, app.color,
+                                        )
+                                    })
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        ui.set_transition_progress(0.0);
+                        ui.set_preparing_transition(true);
+                        ui.set_captured(false);
+                        ui.set_launching(true);
+                        return;
+                    }
+                    None => (),
                 }
                 self.refresh(ui);
                 ui.set_message(self.android.text("error.launch").into());
@@ -1302,16 +2510,25 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         shelf_epoch: 0,
         window: 0..0,
         focus: Focus::None,
-        apps: Vec::new(),
-        hidden: Hidden::new(),
+        layout: Layout::new(),
+        entry_rows: HashMap::new(),
+        open_folder: None,
+        closing_folder: None,
+        folder_focus: 0,
+        folder_title_focused: false,
+        folder_rows: HashMap::new(),
+        folder_edit_mode: EditMode::Off,
+        menu: None,
         shelf: String::new(),
+        shelf_active: false,
         cached_shelf: None,
         shelf_language: String::new(),
         neighbor_id: 0,
         neighbor: String::new(),
         selected: 0,
         visible: false,
-        origin: None,
+        edit_mode: EditMode::Off,
+        order_dirty: false,
         launched_app: None,
     }));
 
@@ -1348,7 +2565,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_settings_rows(ModelRc::default());
                         ui.set_prepare_menu(false);
                     }
-                    state.cancel(&ui);
+                    state.exit_edit(&ui);
+                    if state.closing_folder.is_some() {
+                        state.finish_folder_close(&ui);
+                    }
                     state.visible = false;
                     // Files in the read-only library mapping remain immediately
                     // addressable. No PNG decode or upload is needed until drawn.
@@ -1374,11 +2594,17 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         if matches!(state.focus, Focus::App(i) if i < COLUMNS) {
                             let end = state.window.end.min(2 * COLUMNS);
                             let model = ui.get_applications();
-                            for slot in end..state.window.end {
-                                let app = &mut state.apps[slot];
-                                app.icon = Image::default();
-                                app.loaded = false;
-                                model.set_row_data(app.id, app.tile(slot));
+                            for slot in end..state.window.end.min(state.layout.entries.len()) {
+                                State::clear_entry_icons(&mut state.layout.entries[slot], false);
+                                if let Some(&r) = state
+                                    .entry_rows
+                                    .get(&entry_key(&state.layout.entries[slot]))
+                                {
+                                    model.set_row_data(
+                                        r,
+                                        entry_tile(&state.layout.entries[slot], slot),
+                                    );
+                                }
                             }
                             state.window.end = end;
                         }
@@ -1402,6 +2628,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
             if matches!(event, PollEvent::Main(MainEvent::GainedFocus)) {
                 if let Some(ui) = ui_for_resume.borrow().upgrade() {
+                    state.borrow_mut().poll_rename(&ui);
                     state.borrow().android.entrance(&ui);
                     state.borrow().refresh_quick(&ui);
                 }
@@ -1412,7 +2639,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_launching(false);
                     state.borrow_mut().finish_close(&ui);
                     if !state.borrow().visible
-                        && !state.borrow().apps.is_empty()
+                        && !state.borrow().layout.entries.is_empty()
                     {
                         // Reuse CPU-side images (ES 3) or reload only the visible row (ES 2)
                         // while Android recreates the window. Defer relocalize + PackageManager
@@ -1514,6 +2741,11 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             430,
             80,
         ),
+        static_mask(
+            include_bytes!(concat!(env!("OUT_DIR"), "/menu-shadow.a8")),
+            249,
+            67,
+        ),
     ])));
     glass::install(
         &ui,
@@ -1576,14 +2808,54 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = ui.upgrade() {
                 let mut state = state.borrow_mut();
                 ui.set_message("".into());
+                if ui.get_menu_progress() > 0. && !ui.get_menu_open() {
+                    state.clear_menu_immediately(&ui);
+                }
                 if ui.get_panel() >= 0 {
                     ui.set_panel(crate::grid::panel_move(ui.get_panel(), dx, dy));
+                    return;
+                }
+                if let Some(fid) = state.open_folder {
+                    if state.folder_title_focused {
+                        if dy > 0 {
+                            state.folder_title_focused = false;
+                            ui.set_folder_title_focused(false);
+                        }
+                        return;
+                    }
+                    let count = state
+                        .layout
+                        .folder_by_id(fid)
+                        .map_or(0, |f| f.apps.len());
+                    if count == 0 {
+                        return;
+                    }
+                    if dy < 0
+                        && state.folder_focus < FOLDER_COLUMNS
+                        && !state.folder_edit_mode.active()
+                    {
+                        state.folder_title_focused = true;
+                        ui.set_folder_title_focused(true);
+                        return;
+                    }
+                    let start = Focus::App(state.folder_focus.min(count - 1));
+                    let next = start.move_by(dx, dy, FOLDER_COLUMNS, count, false);
+                    if let (Focus::App(from), Focus::App(to)) = (start, next)
+                        && from != to
+                    {
+                        if state.folder_edit_mode.grabbed() {
+                            state.relocate_folder_ui(&ui, from, to);
+                            state.order_dirty = true;
+                        }
+                        state.folder_focus = to;
+                        state.sync_folder_focus(&ui);
+                    }
                     return;
                 }
                 if dy < 0
                     && ui.get_offer_listings()
                     && matches!(state.focus, Focus::App(_))
-                    && state.origin.is_none()
+                    && !state.edit_mode.active()
                 {
                     ui.set_offer_listings(false);
                     let _ = state.android.call(|env, activity| {
@@ -1592,17 +2864,27 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 let start = state.focus;
-                let next = start.move_by(dx, dy, COLUMNS, state.apps.len(), state.origin.is_none());
+                let next = start.move_by(
+                    dx,
+                    dy,
+                    COLUMNS,
+                    state.layout.entries.len(),
+                    !state.edit_mode.active(),
+                );
                 if start == next {
                     return;
                 }
+                let grabbed = state.edit_mode.grabbed();
                 state.focus = match (start, next) {
                     (Focus::Profile, Focus::App(_)) => {
-                        Focus::App(state.selected.min(state.apps.len() - 1))
+                        Focus::App(state.selected.min(state.layout.entries.len() - 1))
                     }
-                    (Focus::App(from), Focus::App(to)) if state.origin.is_some() => {
-                        state.relocate(&ui, from, to);
-                        next
+                    (Focus::App(from), Focus::App(to)) if grabbed => {
+                        let Some(final_slot) = state.relocate_home_ui(&ui, from, to) else {
+                            return;
+                        };
+                        state.order_dirty = true;
+                        Focus::App(final_slot)
                     }
                     _ => next,
                 };
@@ -1610,13 +2892,110 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    ui.on_hide_app({
+    ui.on_open_menu({
         let weak = ui.as_weak();
         let state = state.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_message("".into());
-                state.borrow_mut().hide(&ui);
+                state.borrow_mut().open_menu(&ui);
+            }
+        }
+    });
+    ui.on_menu_choose({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |i| {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().menu_choose(&ui, i as usize);
+            }
+        }
+    });
+    ui.on_menu_back({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().menu_back(&ui);
+            }
+        }
+    });
+    ui.on_dismiss_menu({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().dismiss_menu(&ui);
+            }
+        }
+    });
+    ui.on_menu_closed({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().finish_menu_close(&ui);
+            }
+        }
+    });
+    ui.on_close_folder({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().close_folder(&ui);
+            }
+        }
+    });
+    ui.on_folder_closed({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().finish_folder_close(&ui);
+            }
+        }
+    });
+    ui.on_rename_open_folder({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let s = state.borrow();
+                if let Some(fid) = s.open_folder {
+                    s.prompt_rename_folder(&ui, fid);
+                }
+            }
+        }
+    });
+    ui.on_open_folder_app({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |index| {
+            if let Some(ui) = weak.upgrade() {
+                let mut s = state.borrow_mut();
+                if s.open_folder.is_none() {
+                    return;
+                }
+                if s.folder_edit_mode.active() {
+                    if !s.folder_edit_mode.grabbed() {
+                        s.folder_focus = index as usize;
+                        s.sync_folder_focus(&ui);
+                    }
+                    s.activate(&ui);
+                    return;
+                }
+                s.folder_focus = index as usize;
+                s.sync_folder_focus(&ui);
+                s.activate(&ui);
+            }
+        }
+    });
+    ui.on_poll_rename({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().poll_rename(&ui);
             }
         }
     });
@@ -1636,13 +3015,20 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move |begin| {
             if let Some(ui) = weak.upgrade() {
                 let mut s = state.borrow_mut();
-                if begin {
-                    if let Focus::App(i) = s.focus {
-                        s.origin = Some(i);
-                        ui.set_moving(true);
+                if s.open_folder.is_some() {
+                    if begin {
+                        s.folder_edit_mode = EditMode::Grabbed;
+                        s.sync_edit(&ui);
+                    } else {
+                        s.exit_folder_edit(&ui);
+                    }
+                } else if begin {
+                    if matches!(s.focus, Focus::App(_)) {
+                        s.edit_mode = EditMode::Grabbed;
+                        s.sync_edit(&ui);
                     }
                 } else {
-                    s.cancel(&ui);
+                    s.exit_edit(&ui);
                     s.sync_focus(&ui);
                 }
             }
@@ -1739,8 +3125,8 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_hidden_index(0);
                 } else if i == 0 {
                     ui.set_panel(-1);
-                    if !s.apps.is_empty() {
-                        s.focus = Focus::App(s.selected.min(s.apps.len() - 1));
+                    if !s.layout.entries.is_empty() {
+                        s.focus = Focus::App(s.selected.min(s.layout.entries.len() - 1));
                     }
                     s.sync_focus(&ui);
                 } else if i == 1 {
@@ -1784,9 +3170,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            if let Focus::App(index) = state.focus
-                && let Some(app) = state.apps.get(index)
-            {
+            if let Some(app) = state.focused_app() {
                 let android = state.android.clone();
                 let package = app.package.clone();
                 let activity = app.activity.clone();
@@ -1825,6 +3209,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let ui = ui.as_weak();
         move || {
             if let Some(ui) = ui.upgrade() {
+                if ui.get_menu_progress() > 0. && !ui.get_menu_open() {
+                    state.borrow_mut().clear_menu_immediately(&ui);
+                }
                 if ui.get_panel() >= 0 {
                     ui.invoke_control(ui.get_panel());
                 } else {
@@ -1839,7 +3226,12 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move |index| {
             if let Some(ui) = ui.upgrade() {
                 let mut state = state.borrow_mut();
-                if state.origin.is_some() {
+                if state.edit_mode.active() {
+                    if !state.edit_mode.grabbed() {
+                        state.focus = Focus::App(index as usize);
+                        state.sync_focus(&ui);
+                    }
+                    state.activate(&ui);
                     return;
                 }
                 state.focus = Focus::App(index as usize);
@@ -1854,6 +3246,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 let mut s = state.borrow_mut();
+                s.poll_rename(&ui);
                 let wall = s
                     .android
                     .call(|env, a| env.call_method(a, "wallpaperChanged", "()I", &[])?.i())
@@ -1913,7 +3306,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move || {
             if let Some(ui) = ui.upgrade() {
                 let mut state = state.borrow_mut();
-                if state.origin.is_some() {
+                if state.edit_mode.active() {
                     return;
                 }
                 state.focus = Focus::Profile;

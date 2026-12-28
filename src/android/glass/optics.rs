@@ -191,8 +191,13 @@ impl Optics {
             false
         };
         // Match the visibility of the clock in launcher.slint. Retain the
-        // cached field while the grid scrolls, and revalidate it on return.
-        if !open && (ui.get_expanded() || ui.get_focused_row() != 0) {
+        // cached field while the grid scrolls or Dock descends back down,
+        // avoiding redundant field + mipmap + clock redraws on every lift frame.
+        if !open
+            && (ui.get_expanded()
+                || ui.get_focused_row() != 0
+                || (ui.get_dock_lift() > 0. && self.last.is_some()))
+        {
             return;
         }
         let focus = if quick {
