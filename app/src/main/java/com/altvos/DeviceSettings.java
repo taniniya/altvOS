@@ -375,8 +375,6 @@ final class DeviceSettings {
                 break;
             case "accounts":
                 if (!W2) system(t("settings.profiles"), "android.settings.USER_SETTINGS");
-                add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
-                        on(host.profile.enabled() || host.profile.local()), "toggle:photo");
                 system(t("settings.sync"), Settings.ACTION_SYNC_SETTINGS);
                 system(t("settings.add_account"), Settings.ACTION_ADD_ACCOUNT);
                 break;
@@ -423,11 +421,7 @@ final class DeviceSettings {
                 add(t("settings.saver_minutes"), prefs.getInt("saverMinutes", 5) + " " + t("settings.minutes"), "saver:minutes");
                 add(t("settings.saver_now"), "", "saver:now");
                 add(t("settings.user_icon"),
-                        host.profile.hasCustom() ? t("settings.user_icon_custom")
-                                : host.profile.enabled() || host.profile.local()
-                                ? t("settings.profile_photo") : on(false), "page:usericon");
-                add(t(host.profile.local() ? "settings.local_photo" : "settings.profile_photo"),
-                        on(host.profile.enabled() || host.profile.local()), "toggle:photo");
+                        host.profile.hasCustom() ? t("settings.user_icon_custom") : on(false), "page:usericon");
                 system(t("settings.permissions"), "app:" + host.getPackageName());
                 break;
             case "usericon":

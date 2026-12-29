@@ -345,9 +345,9 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.title", "おすすめ");
         put(m, "setup.tv.body", "TV 番組情報へのアクセスにより、Android TV アプリが共有するコレクションをホーム画面に表示できます。");
         put(m, "setup.tv.button", "許可");
-        put(m, "setup.photo.title", "プロフィール写真");
-        put(m, "setup.photo.body", "アバターの代わりに写真を表示する Google アカウントを選択してください。この手順はスキップできます。");
-        put(m, "setup.photo.button", "写真を使う");
+        put(m, "setup.photo.title", "ユーザーアイコン");
+        put(m, "setup.photo.body", "端末内の画像をユーザーアイコンにできます。あとから設定→見た目→ユーザーアイコンでも変更できます。この手順はスキップできます。");
+        put(m, "setup.photo.button", "ギャラリーから選ぶ");
         put(m, "setup.write.title", "画面タイマー");
         put(m, "setup.write.body", "コントロールセンターから画面タイムアウトを設定できるよう、altvOS によるシステム設定の変更を許可してください。");
         put(m, "setup.write.button", "設定を開く");
@@ -758,8 +758,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "TV 番組情報へのアクセスにより、Android TV アプリが共有するコレクションをホーム画面に表示できます。");
         put(m, "setup.tv.button", "Allow");
         put(m, "setup.photo.title", "Profile Photo");
-        put(m, "setup.photo.body", "アバターの代わりに写真を表示する Google アカウントを選択してください。この手順はスキップできます。");
-        put(m, "setup.photo.button", "Use Photo");
+        put(m, "setup.photo.body", "端末内の画像をユーザーアイコンにできます。あとから設定→見た目→ユーザーアイコンでも変更できます。この手順はスキップできます。");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "Screen Timer");
         put(m, "setup.write.body", "コントロールセンターから画面タイムアウトを設定できるよう、altvOS によるシステム設定の変更を許可してください。");
         put(m, "setup.write.button", "Open Settings");
@@ -1169,8 +1169,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "Доступ к телепрограмме позволит показывать на главном экране подборки, которыми делятся приложения Android TV.");
         put(m, "setup.tv.button", "Разрешить");
         put(m, "setup.photo.title", "Фото профиля");
-        put(m, "setup.photo.body", "Выберите аккаунт Google, чтобы показывать его фото вместо аватара. Этот шаг можно пропустить.");
-        put(m, "setup.photo.button", "Использовать фото");
+        put(m, "setup.photo.body", "Choose a local image for your user icon. You can also change it later in Settings. You can skip this step.");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "Таймер экрана");
         put(m, "setup.write.body", "Разрешите altvOS изменять системные настройки, чтобы задавать время отключения экрана прямо из центра управления.");
         put(m, "setup.write.button", "Открыть настройки");
@@ -1580,8 +1580,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "TV listings access lets the home screen show collections shared by Android TV apps.");
         put(m, "setup.tv.button", "Allow");
         put(m, "setup.photo.title", "Profile Photo");
-        put(m, "setup.photo.body", "Choose a Google account to show its photo instead of the avatar. You can skip this step.");
-        put(m, "setup.photo.button", "Use Photo");
+        put(m, "setup.photo.body", "Choose a local image for your user icon. You can also change it later in Settings. You can skip this step.");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "Screen Timer");
         put(m, "setup.write.body", "Allow altvOS to change system settings so the screen timeout can be set from Control Center.");
         put(m, "setup.write.button", "Open Settings");
@@ -1991,8 +1991,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "电视节目权限可让主屏幕显示 Android TV 应用共享的内容。");
         put(m, "setup.tv.button", "允许");
         put(m, "setup.photo.title", "个人资料照片");
-        put(m, "setup.photo.body", "选择 Google 账号以显示其照片。你可以跳过此步骤。");
-        put(m, "setup.photo.button", "使用照片");
+        put(m, "setup.photo.body", "Choose a local image for your user icon. You can also change it later in Settings. You can skip this step.");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "屏幕定时");
         put(m, "setup.write.body", "允许 altvOS 更改系统设置，以便从控制中心设置屏幕关闭时间。");
         put(m, "setup.write.button", "打开设置");
@@ -2401,8 +2401,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "電視節目指南權限可讓主畫面顯示 Android TV 應用程式分享的內容。");
         put(m, "setup.tv.button", "允許");
         put(m, "setup.photo.title", "個人資料照片");
-        put(m, "setup.photo.body", "選擇 Google 帳戶以顯示其相片。你可以略過此步驟。");
-        put(m, "setup.photo.button", "使用照片");
+        put(m, "setup.photo.body", "Choose a local image for your user icon. You can also change it later in Settings. You can skip this step.");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "螢幕計時");
         put(m, "setup.write.body", "允許 altvOS 變更系統設定，以便從控制中心設定螢幕關閉時間。");
         put(m, "setup.write.button", "開啟設定");
@@ -2811,8 +2811,8 @@ private static HashMap<String, String> ja() {
         put(m, "setup.tv.body", "إذن دليل التلفزيون يتيح للشاشة الرئيسية عرض المجموعات التي تشاركها تطبيقات Android TV.");
         put(m, "setup.tv.button", "سماح");
         put(m, "setup.photo.title", "صورة الملف");
-        put(m, "setup.photo.body", "اختر حساب Google لعرض صورته بدلاً من الصورة الرمزية. يمكنك تخطي هذه الخطوة.");
-        put(m, "setup.photo.button", "استخدام الصورة");
+        put(m, "setup.photo.body", "Choose a local image for your user icon. You can also change it later in Settings. You can skip this step.");
+        put(m, "setup.photo.button", "Choose from gallery");
         put(m, "setup.write.title", "مؤقت الشاشة");
         put(m, "setup.write.body", "اسمح لـ altvOS بتغيير إعدادات النظام لتعيين مهلة إيقاف الشاشة من مركز التحكم.");
         put(m, "setup.write.button", "فتح الإعدادات");

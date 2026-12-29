@@ -62,7 +62,7 @@ final class SetupAssistant extends SetupFlow {
                         || granted(Manifest.permission.BLUETOOTH_CONNECT);
                 case TV: return granted(LauncherActivity.TV_LISTINGS)
                         || host.getPackageManager().resolveContentProvider("android.media.tv", 0) == null;
-                case PHOTO: return host.profile.enabled() || host.profile.local();
+                case PHOTO: return host.profile.hasCustom();
                 case WRITE: return Settings.System.canWrite(host);
                 case QUIET: return host.getSystemService(NotificationManager.class)
                         .isNotificationPolicyAccessGranted();
@@ -95,7 +95,7 @@ final class SetupAssistant extends SetupFlow {
                 host.requestPermissions(new String[]{LauncherActivity.TV_LISTINGS}, REQUEST);
                 break;
             case PHOTO:
-                host.profile.choose(this::result);
+                host.profile.chooseCustom(); result();
                 break;
             case WRITE:
                 host.startActivityForResult(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, app), REQUEST);

@@ -136,7 +136,7 @@ final class QuickControls {
         try {
             switch (id) {
                 case 2:
-                    for (Row r : settings.list("look")) if (r.action.equals("toggle:photo")) menu.add(r);
+                    for (Row r : settings.list("look")) if (r.action.equals("page:usericon")) menu.add(r);
                     for (Row r : settings.list("accounts")) menu.add(r);
                     break;
                 case 3:
