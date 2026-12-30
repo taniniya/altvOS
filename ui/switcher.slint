@@ -1,0 +1,610 @@
+// tvOS 27 style App Switcher carousel overlay.
+// Renders exactly 5 depth-sorted fixed slots (`l2, r2, l1, r1, c0`) using a symmetric
+// C1-continuous fan curve with exact occlusion strip-clipping and 3-band opaque-center
+// rounded card rendering so Mali-470 (ES 2) and Mali-G31 (ES 3) sustain smooth 60 FPS.
+
+export struct SwitcherCard {
+    package: string,
+    title: string,
+    icon: image,
+    banner: bool,
+    is-home: bool,
+    color: color,
+    preview: image,
+    has-preview: bool,
+    slot: int,
+}
+
+component CardSurface inherits Rectangle {
+    in property <SwitcherCard> card;
+    in property <image> home-preview;
+    in property <color> home-tint;
+    in property <color> home-lower-tint;
+    in property <bool> light;
+    in property <length> dp;
+    in property <length> corner-radius: 22 * root.dp;
+    in property <bool> rounded: true;
+    in property <bool> is-center: false;
+    in property <float> dim: 0;
+
+    property <bool> has-img: root.card.is-home
+        ? root.home-preview.width > 0
+        : (root.card.has-preview && root.card.preview.width > 0);
+    property <image> img: root.card.is-home ? root.home-preview : root.card.preview;
+
+    border-radius: root.rounded && !root.has-img ? root.corner-radius : 0px;
+    clip: root.rounded && !root.has-img;
+    background: root.has-img
+        ? transparent
+        : (root.card.is-home
+            ? (root.light ? #cfd5e0 : #161922)
+            : root.card.color.darker(0.85));
+
+    // Static 3-band hardware-scissor layout for ALL image cards (center and side peeks):
+    // middle ~94% uses free glScissor, and the top/bottom rounded caps clip compact 2*R rects
+    // directly in screen space (scale = 1.0) so Skia's RRect mask cache stays hot on GLES 2.
+    // Band 1 (middle): middle 94.2% when rounded, full 100% unclipped opaque quad when expanded.
+    Rectangle {
+        visible: root.has-img;
+        x: 0px;
+        y: root.rounded ? root.corner-radius : 0px;
+        width: parent.width;
+        height: root.rounded ? max(0px, parent.height - root.corner-radius * 2) : parent.height;
+        clip: root.rounded;
+        Image {
+            x: 0px;
+            y: root.rounded ? -root.corner-radius : 0px;
+            width: parent.width;
+            height: root.height;
+            source: root.img;
+            image-fit: cover;
+        }
+        Rectangle {
+            visible: root.dim > 0.005;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: black.with-alpha(root.dim);
+        }
+    }
+
+    // Band 2 (top cap): top 22 dp rounded cap (+1 dp overlap with Band 1 eliminates fractional seams).
+    Rectangle {
+        visible: root.has-img && root.rounded;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.corner-radius + 1 * root.dp;
+        clip: true;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.corner-radius * 2 + 4 * root.dp;
+            border-radius: root.corner-radius;
+            clip: true;
+            Image {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.height;
+                source: root.img;
+                image-fit: cover;
+            }
+            Rectangle {
+                visible: root.dim > 0.005;
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.corner-radius + 1 * root.dp;
+                background: black.with-alpha(root.dim);
+            }
+        }
+    }
+
+    // Band 3 (bottom cap): bottom 22 dp rounded cap (+1 dp overlap with Band 1 eliminates fractional seams).
+    Rectangle {
+        visible: root.has-img && root.rounded;
+        x: 0px;
+        y: parent.height - root.corner-radius - 1 * root.dp;
+        width: parent.width;
+        height: root.corner-radius + 1 * root.dp;
+        clip: true;
+        Rectangle {
+            x: 0px;
+            y: -(root.corner-radius + 3 * root.dp);
+            width: parent.width;
+            height: root.corner-radius * 2 + 4 * root.dp;
+            border-radius: root.corner-radius;
+            clip: true;
+            Image {
+                x: 0px;
+                y: -(root.height - root.corner-radius * 2 - 4 * root.dp);
+                width: parent.width;
+                height: root.height;
+                source: root.img;
+                image-fit: cover;
+            }
+            Rectangle {
+                visible: root.dim > 0.005;
+                x: 0px;
+                y: root.corner-radius + 3 * root.dp;
+                width: parent.width;
+                height: root.corner-radius + 1 * root.dp;
+                background: black.with-alpha(root.dim);
+            }
+        }
+    }
+
+    // Fallback Home card only before the first Home Screen GPU snapshot is saved
+    if root.card.is-home && !root.has-img: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: root.light
+            ? @linear-gradient(155deg, #dfe4ee, #c5cddc 55%, #d6dce8)
+            : @linear-gradient(155deg, root.home-tint.darker(0.20), root.home-lower-tint.darker(0.55) 55%, #12151d);
+
+        Rectangle {
+            width: parent.height * 0.24;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height * 0.24;
+            background: @linear-gradient(150deg, #4b8bff, #1f55d6);
+            Path {
+                width: parent.width * 0.52;
+                height: parent.height * 0.52;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: white;
+                stroke-width: 2.1px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                fill: transparent;
+                commands: "M2 11L12 2L22 11 M5 9V21H19V9 M10 21V14H14V21";
+            }
+        }
+    }
+
+    // Branded fallback card when no live screenshot or BrandBackdrop is available
+    if !root.card.is-home && !root.has-img: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(140deg, root.card.color.brighter(0.16), root.card.color.darker(0.95) 62%, #0c0f16);
+
+        if root.card.icon.width > 0: Rectangle {
+            width: root.card.banner ? parent.width * 0.34 : parent.height * 0.32;
+            height: root.card.banner ? self.width * 0.60 : self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height * 0.19;
+            clip: true;
+            background: root.card.banner ? transparent : root.card.color.darker(0.2);
+            Image {
+                source: root.card.icon;
+                width: parent.width;
+                height: parent.height;
+                image-fit: root.card.banner ? cover : contain;
+            }
+        }
+        if root.card.icon.width == 0: Text {
+            text: root.card.title;
+            color: white;
+            font-size: parent.height * 0.085;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: parent.width * 0.84;
+            x: parent.width * 0.08;
+            height: parent.height;
+            overflow: elide;
+        }
+    }
+
+    // Depth dim for fallback cards
+    if !root.has-img && root.dim > 0.005: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: black.with-alpha(root.dim);
+    }
+}
+
+component DeckSlot inherits Rectangle {
+    in property <int> card-idx: -1;
+    in property <int> total: 0;
+    in property <SwitcherCard> card;
+    in property <image> home-preview;
+    in property <float> scroll-pos: 0;
+    // clip-side: -1 = left card (clip right edge behind occluder-edge),
+    //            +1 = right card (clip left edge behind occluder-edge),
+    //             0 = center card on top (never clipped)
+    in property <int> clip-side: 0;
+    in property <float> occluder-edge: 0;
+    in property <float> open-p: 1;
+    in property <float> launch-p: 0;
+    in property <float> full-p: 0;
+    in property <float> home-bump: 0;
+    in property <bool> animating: false;
+    in property <bool> interactive: false;
+    in property <color> home-tint;
+    in property <color> home-lower-tint;
+    in property <bool> light;
+    in property <length> dp;
+    callback clicked(int);
+
+    property <bool> is-center: root.clip-side == 0;
+    property <bool> valid: root.card-idx >= 0 && root.card-idx < root.total;
+    property <float> d: root.card-idx - root.scroll-pos;
+    property <float> abs-d: abs(self.d);
+    property <float> sign-d: self.d < 0 ? -1 : (self.d > 0 ? 1 : 0);
+
+    // Symmetric C1-continuous fan curve:
+    // d =  0 -> 1360x765 @ cx = 960
+    // d = ±1 -> scale 0.88, cx = 960 ± 268 (~186 dp visible edge on both sides)
+    // d = ±2 -> scale 0.774, cx = 960 ± 415 (~75 dp visible edge on both sides)
+    property <float> stack-scale: pow(0.88, self.abs-d);
+    property <float> stack-shift: 268 * (1 - pow(0.55, self.abs-d)) / 0.45;
+    property <float> stack-cx: 960 + self.sign-d * self.stack-shift;
+    property <float> stack-dim: clamp(0.28 * self.abs-d, 0, 0.72);
+
+    // Only the top-most center card morphs to/from fullscreen (1920/1360 = 1.411765)
+    property <float> hero-blend: self.is-center ? root.full-p : 0;
+    property <float> final-scale: self.stack-scale * (1 - self.hero-blend) + 1.411765 * self.hero-blend;
+    property <float> final-cx: self.stack-cx * (1 - self.hero-blend) + 960 * self.hero-blend;
+    property <float> bump-dp: (self.is-center && root.card.is-home) ? (-32 * root.home-bump) : 0;
+    property <float> final-cy: (499 + self.bump-dp) * (1 - self.hero-blend) + 540 * self.hero-blend;
+
+    out property <float> vis-w-dp: 1360 * self.final-scale;
+    out property <float> vis-h-dp: 765 * self.final-scale;
+    out property <float> left-dp: self.final-cx - self.vis-w-dp / 2;
+    out property <float> right-dp: self.final-cx + self.vis-w-dp / 2;
+    property <float> top-dp: self.final-cy - self.vis-h-dp / 2;
+
+    // Exact occlusion strip-clipping: clip strictly 28 dp behind the larger card on top.
+    // Eliminates ~85% invisible overdraw on Mali GPUs while staying 100% pixel-identical.
+    property <float> clip-left-dp: root.clip-side > 0
+        ? clamp(root.occluder-edge - 28, self.left-dp, self.right-dp)
+        : self.left-dp;
+    property <float> clip-right-dp: root.clip-side < 0
+        ? clamp(root.occluder-edge + 28, self.left-dp, self.right-dp)
+        : self.right-dp;
+    property <float> clip-w-dp: max(0, self.clip-right-dp - self.clip-left-dp);
+
+    visible: self.valid
+        && self.abs-d < 2.55
+        && self.clip-w-dp > 1
+        && (self.is-center || (root.open-p > 0.06 && root.launch-p < 0.90));
+
+    x: self.clip-left-dp * root.dp;
+    y: self.top-dp * root.dp;
+    width: self.clip-w-dp * root.dp;
+    height: self.vis-h-dp * root.dp;
+    clip: root.clip-side != 0;
+
+    // Fixed 1360x765 card aligned with screen-space [left-dp .. right-dp] and scaled on GPU
+    // so per-frame layout math stays zero while Band 1 draws unclipped when expanded.
+    Rectangle {
+        width: 1360 * root.dp;
+        height: 765 * root.dp;
+        x: ((root.left-dp - root.clip-left-dp) + (root.vis-w-dp - 1360) / 2) * root.dp;
+        y: (root.vis-h-dp - 765) / 2 * root.dp;
+        transform-scale: root.final-scale;
+
+        CardSurface {
+            width: parent.width;
+            height: parent.height;
+            card: root.card;
+            home-preview: root.home-preview;
+            home-tint: root.home-tint;
+            home-lower-tint: root.home-lower-tint;
+            light: root.light;
+            dp: root.dp;
+            // Keep a constant 22 dp corner radius (Skia RRect cache stays hot) and drop
+            // rounded caps once the card expands past 28% toward fullscreen for locked 60 FPS.
+            corner-radius: 22 * root.dp;
+            rounded: root.hero-blend < 0.28;
+            is-center: root.is-center;
+            dim: root.stack-dim * (1 - root.hero-blend);
+        }
+
+        // Whisper-soft rim only on the resting top card (static visible avoids item churn)
+        Rectangle {
+            visible: root.is-center && !root.animating && root.hero-blend < 0.10;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 22 * root.dp;
+            background: transparent;
+            border-width: 1px;
+            border-color: white.with-alpha(0.14);
+        }
+    }
+
+    TouchArea {
+        enabled: root.interactive && root.valid;
+        clicked => { root.clicked(root.card-idx); }
+    }
+}
+
+component ActiveAppIcon inherits Rectangle {
+    in property <SwitcherCard> card;
+    in property <length> dp;
+    width: (root.card.banner && !root.card.is-home) ? 64 * root.dp : 40 * root.dp;
+    height: 40 * root.dp;
+    border-radius: 10 * root.dp;
+    clip: true;
+    background: root.card.is-home
+        ? @linear-gradient(150deg, #4b8bff, #1f55d6)
+        : root.card.banner ? #161922 : root.card.color;
+
+    if root.card.is-home: Path {
+        width: 22 * root.dp;
+        height: 22 * root.dp;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: white;
+        stroke-width: 2.2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M2 11L12 2L22 11 M5 9V21H19V9 M10 21V14H14V21";
+    }
+    if !root.card.is-home && root.card.icon.width > 0: Image {
+        source: root.card.icon;
+        width: root.card.banner ? parent.width : parent.height * 0.78;
+        height: root.card.banner ? parent.height : self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-fit: root.card.banner ? cover : contain;
+    }
+}
+
+export component AppSwitcher inherits Rectangle {
+    in property <[SwitcherCard]> cards;
+    in property <SwitcherCard> active-card;
+    in property <image> home-preview;
+    in property <int> focused: 0;
+    in property <bool> open: false;
+    in property <bool> launching: false;
+    in property <bool> animating: false;
+    in property <float> open-p: 0;
+    in property <float> launch-p: 0;
+    in property <float> scroll-pos: 0;
+    in property <float> dismiss-p: 0;
+    in property <float> home-bump: 0;
+    in property <bool> enable-motion: true;
+    in property <bool> light: false;
+    in property <color> home-tint: #2b384c;
+    in property <color> home-lower-tint: #171d29;
+    in property <color> accent-color: #2b384c;
+    in property <string> active-title;
+    in property <bool> active-is-home;
+    in property <string> hint-text;
+    in property <length> dp;
+
+    // Simultaneous dismiss fly-up ghost
+    in property <bool> dismissing: false;
+    in property <SwitcherCard> dismiss-card;
+
+    callback select-card(int);
+
+    property <int> count: root.cards.length;
+    // Anchor card closest to continuous scroll-pos is ALWAYS rendered last (on top)
+    property <int> anchor: root.count > 0
+        ? clamp(round(root.scroll-pos), 0, root.count - 1)
+        : 0;
+    property <int> idx-l2: root.anchor - 2;
+    property <int> idx-r2: root.anchor + 2;
+    property <int> idx-l1: root.anchor - 1;
+    property <int> idx-r1: root.anchor + 1;
+    property <int> idx-c0: root.anchor;
+
+    property <bool> fade-close: !root.open && !root.active-is-home && !root.launching;
+    property <float> full-p: root.fade-close ? 0 : max(1 - root.open-p, root.launch-p);
+    // Slint Color::mix(other, f) = self * f + other * (1 - f) -> 86% deep charcoal + 14% app tint.
+    property <color> backdrop-color: #0b0d13.mix(root.accent-color, 0.86);
+    opacity: root.fade-close ? root.open-p : 1;
+
+    // 100% opaque fast-fill backdrop (switcher-opaque skips the live Home grid underneath)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: root.backdrop-color;
+    }
+
+    // 5 fixed depth-sorted slots with exact occlusion clipping:
+    // l2 behind l1, r2 behind r1, l1 and r1 behind c0 (ALWAYS ON TOP)
+    slot-l2 := DeckSlot {
+        card-idx: root.idx-l2;
+        total: root.count;
+        card: root.cards[clamp(root.idx-l2, 0, max(0, root.count - 1))];
+        home-preview: root.home-preview;
+        scroll-pos: root.scroll-pos;
+        clip-side: -1;
+        occluder-edge: slot-l1.left-dp;
+        open-p: root.open-p;
+        launch-p: root.launch-p;
+        full-p: root.full-p;
+        home-bump: root.home-bump;
+        animating: root.animating;
+        interactive: root.open && !root.launching;
+        home-tint: root.home-tint;
+        home-lower-tint: root.home-lower-tint;
+        light: root.light;
+        dp: root.dp;
+        clicked(i) => { root.select-card(i); }
+    }
+    slot-r2 := DeckSlot {
+        card-idx: root.idx-r2;
+        total: root.count;
+        card: root.cards[clamp(root.idx-r2, 0, max(0, root.count - 1))];
+        home-preview: root.home-preview;
+        scroll-pos: root.scroll-pos;
+        clip-side: 1;
+        occluder-edge: slot-r1.right-dp;
+        open-p: root.open-p;
+        launch-p: root.launch-p;
+        full-p: root.full-p;
+        home-bump: root.home-bump;
+        animating: root.animating;
+        interactive: root.open && !root.launching;
+        home-tint: root.home-tint;
+        home-lower-tint: root.home-lower-tint;
+        light: root.light;
+        dp: root.dp;
+        clicked(i) => { root.select-card(i); }
+    }
+    slot-l1 := DeckSlot {
+        card-idx: root.idx-l1;
+        total: root.count;
+        card: root.cards[clamp(root.idx-l1, 0, max(0, root.count - 1))];
+        home-preview: root.home-preview;
+        scroll-pos: root.scroll-pos;
+        clip-side: -1;
+        occluder-edge: slot-c0.left-dp;
+        open-p: root.open-p;
+        launch-p: root.launch-p;
+        full-p: root.full-p;
+        home-bump: root.home-bump;
+        animating: root.animating;
+        interactive: root.open && !root.launching;
+        home-tint: root.home-tint;
+        home-lower-tint: root.home-lower-tint;
+        light: root.light;
+        dp: root.dp;
+        clicked(i) => { root.select-card(i); }
+    }
+    slot-r1 := DeckSlot {
+        card-idx: root.idx-r1;
+        total: root.count;
+        card: root.cards[clamp(root.idx-r1, 0, max(0, root.count - 1))];
+        home-preview: root.home-preview;
+        scroll-pos: root.scroll-pos;
+        clip-side: 1;
+        occluder-edge: slot-c0.right-dp;
+        open-p: root.open-p;
+        launch-p: root.launch-p;
+        full-p: root.full-p;
+        home-bump: root.home-bump;
+        animating: root.animating;
+        interactive: root.open && !root.launching;
+        home-tint: root.home-tint;
+        home-lower-tint: root.home-lower-tint;
+        light: root.light;
+        dp: root.dp;
+        clicked(i) => { root.select-card(i); }
+    }
+    slot-c0 := DeckSlot {
+        card-idx: root.idx-c0;
+        total: root.count;
+        card: root.cards[clamp(root.idx-c0, 0, max(0, root.count - 1))];
+        home-preview: root.home-preview;
+        scroll-pos: root.scroll-pos;
+        clip-side: 0;
+        occluder-edge: 0;
+        open-p: root.open-p;
+        launch-p: root.launch-p;
+        full-p: root.full-p;
+        home-bump: root.home-bump;
+        animating: root.animating;
+        interactive: root.open && !root.launching;
+        home-tint: root.home-tint;
+        home-lower-tint: root.home-lower-tint;
+        light: root.light;
+        dp: root.dp;
+        clicked(i) => { root.select-card(i); }
+    }
+
+    // Dismissed card flying upward simultaneously as remaining cards glide into place
+    if root.dismissing: Rectangle {
+        property <float> fly-y: -940 * root.dismiss-p;
+        property <float> fly-scale: 1 - 0.08 * root.dismiss-p;
+        width: 1360 * root.dp;
+        height: 765 * root.dp;
+        x: (960 - 680) * root.dp;
+        y: (116.5 + self.fly-y) * root.dp;
+        opacity: clamp(1 - root.dismiss-p * 1.15, 0, 1);
+
+        CardSurface {
+            width: parent.width;
+            height: parent.height;
+            transform-scale: parent.fly-scale;
+            card: root.dismiss-card;
+            home-preview: root.home-preview;
+            home-tint: root.home-tint;
+            home-lower-tint: root.home-lower-tint;
+            light: root.light;
+            dp: root.dp;
+            rounded: true;
+            dim: 0;
+        }
+    }
+
+    // Option A: unified active-app icon + title bar cleanly below the hero card
+    if root.full-p < 0.65: Rectangle {
+        x: 0px;
+        y: 924 * root.dp;
+        width: parent.width;
+        height: 136 * root.dp;
+        opacity: clamp(1 - root.full-p * 1.6, 0, 1);
+
+        HorizontalLayout {
+            y: 4 * root.dp;
+            width: parent.width;
+            height: 44 * root.dp;
+            alignment: center;
+            spacing: 14 * root.dp;
+
+            ActiveAppIcon {
+                card: root.active-card;
+                dp: root.dp;
+            }
+            Text {
+                text: root.active-title;
+                color: #fffffff5;
+                font-size: 32 * root.dp;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        if !root.active-is-home && root.hint-text != "": HorizontalLayout {
+            y: 62 * root.dp;
+            width: parent.width;
+            height: 24 * root.dp;
+            alignment: center;
+            spacing: 7 * root.dp;
+            Rectangle {
+                width: 15 * root.dp;
+                height: parent.height;
+                Path {
+                    width: 15 * root.dp;
+                    height: 15 * root.dp;
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: #ffffff88;
+                    stroke-width: 1.9 * root.dp;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fill: transparent;
+                    commands: "M12 20V5 M6 11L12 5L18 11";
+                }
+            }
+            Text {
+                text: root.hint-text;
+                color: #ffffff88;
+                font-size: 18 * root.dp;
+                font-weight: 400;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

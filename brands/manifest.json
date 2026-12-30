@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "youtube",
+      "file": "app/src/main/assets/brands/youtube.webp",
+      "sha256": "73fc04c223386578840bbf436e7585ac26ed24dc9789d9ed0dc7c8be0ad819fc",
+      "packages": [
+        "com.google.android.youtube.tv",
+        "com.google.android.youtube.tvkids",
+        "org.smarttube.stable",
+        "org.smarttube.beta",
+        "com.teamsmart.videomanager.tv",
+        "com.liskovsoft.smarttubetv.beta"
+      ]
+    },
+    {
+      "id": "netflix",
+      "file": "app/src/main/assets/brands/netflix.webp",
+      "sha256": "9ea005f69cb745ccde1b420a353687ddc85eec0397348b85084234d64adaf559",
+      "packages": [
+        "com.netflix.ninja"
+      ]
+    },
+    {
+      "id": "disney",
+      "file": "app/src/main/assets/brands/disney.webp",
+      "sha256": "44616fc1bfaa9ee65d3a5e190ee8666c7342105e65aa27ab5c4069adc7dc022f",
+      "packages": [
+        "com.disney.disneyplus"
+      ]
+    },
+    {
+      "id": "prime",
+      "file": "app/src/main/assets/brands/prime.webp",
+      "sha256": "0ca7ec798eca8b6f3543020a9c2ad1d618d2f36a48b69f44d984249dda3c3c01",
+      "packages": [
+        "com.amazon.amazonvideo.livingroom"
+      ]
+    },
+    {
+      "id": "kinopoisk",
+      "file": "app/src/main/assets/brands/kinopoisk.webp",
+      "sha256": "86bd86c1d8da0a5fc16e42279ed919a71a39343c3148febcbe3597ab5ca549aa",
+      "packages": [
+        "ru.kinopoisk.tv",
+        "ru.kinopoisk"
+      ]
+    },
+    {
+      "id": "ivi",
+      "file": "app/src/main/assets/brands/ivi.webp",
+      "sha256": "028122d30f496b61a1524e94b174815954c66fc812bb9dc11e28b6eaef9e2f82",
+      "packages": [
+        "ru.ivi.client"
+      ]
+    },
+    {
+      "id": "lampa",
+      "file": "app/src/main/assets/brands/lampa.webp",
+      "sha256": "7a21aee8157178047b6aa4be8fd2cc8eb0ceeed244cfc980e916f3951564bb53",
+      "packages": [
+        "top.rootu.lampa",
+        "com.lampa.app",
+        "by.st.lampa"
+      ]
+    },
+    {
+      "id": "rutube",
+      "file": "app/src/main/assets/brands/rutube.webp",
+      "sha256": "34e4f995af264dc1c3ab6668747a8ad28ab87feaff9f7fd3a934c772906fc490",
+      "packages": [
+        "ru.rutube.app.tv",
+        "ru.rutube.app"
+      ]
+    },
+    {
+      "id": "vkvideo",
+      "file": "app/src/main/assets/brands/vkvideo.webp",
+      "sha256": "b4b53da0d34a47275bf4fc6252cdc0c79e561b4d731fc6f508981ef0e35002a9",
+      "packages": [
+        "com.vk.tv",
+        "com.vk.vkvideo"
+      ]
+    },
+    {
+      "id": "plex",
+      "file": "app/src/main/assets/brands/plex.webp",
+      "sha256": "505e44432e6e84f73b421157218ee34f5c3be6e80d7102880cc6f77f74edf508",
+      "packages": [
+        "com.plexapp.android"
+      ]
+    },
+    {
+      "id": "spotify",
+      "file": "app/src/main/assets/brands/spotify.webp",
+      "sha256": "49e74a4ee5989b5fc55fd368c4996aac3a0f2ec1ac923eb198442e1d9949395a",
+      "packages": [
+        "com.spotify.tv.android"
+      ]
+    }
+  ]
+}

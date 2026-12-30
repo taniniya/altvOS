@@ -2,10 +2,50 @@ use super::*;
 
 const BLUR_FRAG: &str = include_str!("../../../../ui/menu-blur-es2.frag");
 const CARD_FRAG: &str = include_str!("../../../../ui/popover-glass-es2.frag");
-const COPY_SIZE: i32 = 512;
-const BLUR_SIZE: i32 = 128;
-const CARD_W: i32 = 512;
-const CARD_H: i32 = 384;
+const COPY_SIZE: i32 = POP_COPY_ES2;
+const BLUR_SIZE: i32 = POP_BLUR_ES2;
+const CARD_W: i32 = POP_CARD_W;
+const CARD_H: i32 = POP_CARD_H;
+
+struct PopoverTargets {
+    raw: glow::Texture,
+    tmp: glow::Texture,
+    blur: glow::Texture,
+    card: glow::Texture,
+}
+
+impl PopoverTargets {
+    fn new(gl: &Context) -> Result<Self, String> {
+        let mut textures = Vec::with_capacity(4);
+        let result = (|| {
+            let mut make = |w, h| {
+                let t = shared::rgba_texture(gl, w, h, None, glow::RGBA)?;
+                textures.push(t);
+                Ok::<_, String>(t)
+            };
+            Ok(Self {
+                raw: make(BLUR_SIZE, BLUR_SIZE)?,
+                tmp: make(BLUR_SIZE, BLUR_SIZE)?,
+                blur: make(BLUR_SIZE, BLUR_SIZE)?,
+                card: make(CARD_W, CARD_H)?,
+            })
+        })();
+        if result.is_err() {
+            for t in textures {
+                unsafe { gl.delete_texture(t) };
+            }
+        }
+        result
+    }
+
+    fn release(self, gl: &Context) {
+        unsafe {
+            for t in [self.raw, self.tmp, self.blur, self.card] {
+                gl.delete_texture(t);
+            }
+        }
+    }
+}
 
 pub(in crate::android::glass) struct Popover {
     blur_prog: glow::Program,
@@ -17,24 +57,21 @@ pub(in crate::android::glass) struct Popover {
     triangle: glow::Buffer,
     target: glow::Framebuffer,
     copy: glow::Texture,
-    raw: glow::Texture,
-    tmp: glow::Texture,
-    blur: glow::Texture,
-    card: glow::Texture,
+    targets: Option<PopoverTargets>,
     patch_rect: [f32; 4],
     pub(in crate::android::glass) captured: bool,
-    last_key: Option<([i32; 7], bool)>,
+    last_key: Option<PopoverKey>,
 }
 
 impl Popover {
     pub(in crate::android::glass) fn new(gl: &Context) -> Result<Self, String> {
         unsafe {
-            let blur_prog = link_program(gl, VERTEX, BLUR_FRAG)?;
-            let card_prog = link_program(gl, VERTEX, CARD_FRAG)
+            let blur_prog = shared::link_program(gl, VERTEX, BLUR_FRAG)?;
+            let card_prog = shared::link_program(gl, VERTEX, CARD_FRAG)
                 .inspect_err(|_| gl.delete_program(blur_prog))?;
             let mut buffer = None;
             let mut framebuffer = None;
-            let mut textures = Vec::new();
+            let mut copy_tex = None;
             let result = (|| {
                 let loc = |p, name| {
                     gl.get_uniform_location(p, name)
@@ -56,17 +93,8 @@ impl Popover {
                 buffer = Some(triangle);
                 let target = gl.create_framebuffer()?;
                 framebuffer = Some(target);
-                let mut allocate = |w, h| {
-                    let t = rgba_texture(gl, w, h, None, glow::RGBA)?;
-                    textures.push(t);
-                    Ok::<_, String>(t)
-                };
-                // `copy` starts at 1x1 and only allocates 512x512 transiently during capture.
-                let copy = allocate(1, 1)?;
-                let raw = allocate(BLUR_SIZE, BLUR_SIZE)?;
-                let tmp = allocate(BLUR_SIZE, BLUR_SIZE)?;
-                let blur = allocate(BLUR_SIZE, BLUR_SIZE)?;
-                let card = allocate(CARD_W, CARD_H)?;
+                let copy = shared::rgba_texture(gl, 1, 1, None, glow::RGBA)?;
+                copy_tex = Some(copy);
                 Ok(Self {
                     blur_prog,
                     step_dir,
@@ -77,17 +105,14 @@ impl Popover {
                     triangle,
                     target,
                     copy,
-                    raw,
-                    tmp,
-                    blur,
-                    card,
+                    targets: None,
                     patch_rect: [0., 0., 1., 1.],
                     captured: false,
                     last_key: None,
                 })
             })();
             if result.is_err() {
-                for t in textures {
+                if let Some(t) = copy_tex {
                     gl.delete_texture(t);
                 }
                 if let Some(b) = buffer {
@@ -103,32 +128,17 @@ impl Popover {
         }
     }
 
-    pub(in crate::android::glass) fn release(self, gl: &Context) {
+    pub(in crate::android::glass) fn release(mut self, gl: &Context) {
+        if let Some(targets) = self.targets.take() {
+            targets.release(gl);
+        }
         unsafe {
-            for t in [self.copy, self.raw, self.tmp, self.blur, self.card] {
-                gl.delete_texture(t);
-            }
+            gl.delete_texture(self.copy);
             gl.delete_framebuffer(self.target);
             gl.delete_buffer(self.triangle);
             gl.delete_program(self.card_prog);
             gl.delete_program(self.blur_prog);
         }
-    }
-
-    fn key(ui: &Launcher) -> ([i32; 7], bool) {
-        let q = |v: f32| (v * 10000.).round() as i32;
-        (
-            [
-                q(ui.get_menu_box_x()),
-                q(ui.get_menu_box_y()),
-                q(ui.get_menu_box_w()),
-                q(ui.get_menu_box_h()),
-                q(ui.get_menu_box_r()),
-                ui.get_menu_glass_w(),
-                ui.get_menu_glass_h(),
-            ],
-            ui.get_light_theme(),
-        )
     }
 
     pub(in crate::android::glass) fn capture(
@@ -141,9 +151,11 @@ impl Popover {
         if w < COPY_SIZE || h < COPY_SIZE {
             return Err("Viewport smaller than ES2 popover capture patch".into());
         }
+        if self.targets.is_none() {
+            self.targets = Some(PopoverTargets::new(gl)?);
+        }
+        let targets = self.targets.as_ref().unwrap();
 
-        // Center the 512x512 capture patch around the full settled menu rect, leaving
-        // vertical headroom for up to 6-row "Move to..." submenus without re-capturing.
         let full_x = ui.get_menu_full_box_x() * w as f32;
         let full_y = ui.get_menu_full_box_y() * h as f32;
         let full_w = ui.get_menu_full_box_w() * w as f32;
@@ -165,16 +177,13 @@ impl Popover {
             COPY_SIZE as f32 / h as f32,
         ];
 
-        // 1. Copy 512x512 live backbuffer patch directly on GPU via core GLES 2.0.
-        // Use GL_RGB (spec Table 3.9: valid on both RGB565/RGB888 and RGBA8888 surfaces;
-        // GL_RGBA fails with GL_INVALID_OPERATION when the EGL window has no alpha channel).
+        // Core GLES 2.0 GL_RGB works on both RGB565/RGB888 and RGBA8888 surfaces.
         unsafe {
             let old_fbo = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
             let old_unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
             gl.active_texture(glow::TEXTURE0);
             let old_tex = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
 
-            // Drain any stale error before our copy call.
             while gl.get_error() != glow::NO_ERROR {}
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.copy));
@@ -198,18 +207,16 @@ impl Popover {
             }
         }
 
-        // 2. Downsample 512->128 (`raw`), run 3-round separable blur (`blur`), render `card`.
         let result = render_pass::<2>(gl, self.triangle, self.target, || unsafe {
             gl.viewport(0, 0, BLUR_SIZE, BLUR_SIZE);
             gl.use_program(Some(self.blur_prog));
             gl.active_texture(glow::TEXTURE0);
 
-            // Downsample 512x512 -> 128x128 (`raw`) with light anti-alias pre-filter.
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(self.raw),
+                Some(targets.raw),
                 0,
             );
             if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
@@ -223,13 +230,11 @@ impl Popover {
             );
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
-            // Two light separable passes at 128x128 (4px/texel) match ES 3's single
-            // 1.12x pass at 240x135 (8px/texel) -> ~12.5px radius, keeping banners distinct.
             let passes = [
-                (self.raw, self.tmp, 1.2 / BLUR_SIZE as f32, 0.0),
-                (self.tmp, self.blur, 0.0, 1.2 / BLUR_SIZE as f32),
-                (self.blur, self.tmp, 1.9 / BLUR_SIZE as f32, 0.0),
-                (self.tmp, self.blur, 0.0, 1.9 / BLUR_SIZE as f32),
+                (targets.raw, targets.tmp, 1.2 / BLUR_SIZE as f32, 0.0),
+                (targets.tmp, targets.blur, 0.0, 1.2 / BLUR_SIZE as f32),
+                (targets.blur, targets.tmp, 1.9 / BLUR_SIZE as f32, 0.0),
+                (targets.tmp, targets.blur, 0.0, 1.9 / BLUR_SIZE as f32),
             ];
             for (src, dst, sx, sy) in passes {
                 gl.framebuffer_texture_2d(
@@ -243,43 +248,25 @@ impl Popover {
                 gl.uniform_2_f32(Some(&self.step_dir), sx, sy);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
-
-            // Release the transient 512x512 copy storage immediately to keep Mali-450 RAM lean.
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.copy));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA as i32,
-                1,
-                1,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(None),
-            );
             Ok(())
         });
 
+        shared::shrink_texture_1x1(gl, self.copy);
         result?;
-        // The first visible geometry is shaded in next BeforeRendering via sync().
         self.last_key = None;
         self.captured = true;
-        let image = unsafe {
-            BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                self.card.0,
-                [CARD_W as u32, CARD_H as u32].into(),
-            )
-            .build()
-        };
-        ui.set_menu_glass(image);
+        ui.set_menu_glass(shared::borrow_rgba(
+            targets.card,
+            [CARD_W as u32, CARD_H as u32],
+        ));
         Ok(())
     }
 
     pub(in crate::android::glass) fn sync(&mut self, gl: &Context, ui: &Launcher) {
-        if !self.captured {
+        if !self.captured || self.targets.is_none() {
             return;
         }
-        let key = Self::key(ui);
+        let key = PopoverKey::from_ui(ui);
         if self.last_key == Some(key) {
             return;
         }
@@ -289,52 +276,52 @@ impl Popover {
         });
     }
 
-    pub(in crate::android::glass) fn clear(&mut self, ui: &Launcher) {
+    pub(in crate::android::glass) fn clear(&mut self, gl: &Context, ui: &Launcher) {
         if self.captured {
             self.captured = false;
             self.last_key = None;
             ui.set_menu_glass(Image::default());
         }
+        if let Some(targets) = self.targets.take() {
+            targets.release(gl);
+        }
     }
 
     unsafe fn draw_card_inner(&mut self, gl: &Context, ui: &Launcher) {
-        let size = ui.window().size();
-        let rw = ui.get_menu_box_w();
-        let rh = ui.get_menu_box_h();
-        if rw <= 0. || rh <= 0. || size.width == 0 || size.height == 0 {
+        let Some(targets) = self.targets.as_ref() else {
             return;
-        }
-        let rx = ui.get_menu_box_x();
-        let ry = ui.get_menu_box_y();
-        let rr = ui.get_menu_box_r();
-        let gw = ui.get_menu_glass_w().clamp(1, CARD_W);
-        let gh = ui.get_menu_glass_h().clamp(1, CARD_H);
-        let aspect = (rw * size.width as f32) / (rh * size.height as f32).max(1.);
-        let light = if ui.get_light_theme() { 1. } else { 0. };
+        };
+        let Some(p) = PopoverDrawParams::from_ui(ui) else {
+            return;
+        };
         unsafe {
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(self.card),
+                Some(targets.card),
                 0,
             );
-            // Clear the backing texture so linear filtering beyond the live subrectangle
-            // samples transparent zero, then shade only the live display-resolution rect.
             gl.viewport(0, 0, CARD_W, CARD_H);
             gl.clear_color(0., 0., 0., 0.);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            gl.viewport(0, 0, gw, gh);
+            gl.viewport(0, 0, p.glass_w, p.glass_h);
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.raw));
+            gl.bind_texture(glow::TEXTURE_2D, Some(targets.raw));
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.blur));
+            gl.bind_texture(glow::TEXTURE_2D, Some(targets.blur));
             gl.use_program(Some(self.card_prog));
-            gl.uniform_4_f32(Some(&self.rect_loc), rx, ry, rw, rh);
+            gl.uniform_4_f32_slice(Some(&self.rect_loc), &p.rect);
             gl.uniform_4_f32_slice(Some(&self.patch_loc), &self.patch_rect);
-            gl.uniform_4_f32(Some(&self.params_loc), aspect, rr, light, 1.0 / gh as f32);
+            gl.uniform_4_f32(
+                Some(&self.params_loc),
+                p.aspect,
+                p.radius,
+                p.light,
+                1.0 / p.glass_h as f32,
+            );
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
-        self.last_key = Some(Self::key(ui));
+        self.last_key = Some(PopoverKey::from_ui(ui));
     }
 }

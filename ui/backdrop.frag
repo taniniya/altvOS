@@ -11,6 +11,10 @@ uniform sampler2D poster;
 uniform vec4 region; // cropped origin and size in launcher units, zero for full scene
 uniform vec4 card;
 uniform sampler2D softArtwork;
+uniform sampler2D prevArtwork;
+uniform sampler2D prevSoftArtwork;
+uniform vec2 prevMix; // x: previous texture blend weight [0..1], y: previous wallDim
+uniform vec2 wallOffset; // x: incoming horizontal UV offset, y: frozen outgoing offset
 uniform vec3 lower;
 uniform float entrance;
 uniform float wallDim;
@@ -20,30 +24,7 @@ uniform vec3 dimColor;
 in vec2 uv;
 out vec4 color;
 
-vec3 backgroundAt(vec2 p) {
-    if (entrance < 1.) {
-        p = (p - 0.5) / mix(0.76, 1., entrance) + 0.5;
-        p = 1. - abs(1. - abs(p));
-    }
-    vec3 rgb;
-    if (scene.a > 0. && layer.x == 1.) {
-        rgb = texture(softArtwork, p).rgb;
-    } else if (scene.a == 1.) {
-        rgb = texture(artwork, p).rgb;
-    } else {
-        rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*p.x + 0.68*p.y));
-        if (scene.a > 0.) rgb = mix(rgb, texture(artwork, p).rgb, scene.a);
-    }
-    if (scene.a > 0.) {
-        if (layer.x > 0. && layer.x < 1.) rgb = mix(rgb, texture(softArtwork, p).rgb, layer.x);
-        rgb *= 1. - wallDim;
-    }
-#ifdef VIDEO
-    if (playing) rgb = texture(movie, (transform*vec4(p.x,1.-p.y,0.,1.)).xy).rgb;
-#endif
-    float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
-    return mix(rgb, dimColor, layer.y * veil);
-}
+#include "backdrop-core.frag"
 
 #include "glass.frag"
 

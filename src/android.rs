@@ -7,9 +7,7 @@ use jni::{
     objects::{GlobalRef, JIntArray, JObject, JObjectArray, JString, JValue},
 };
 use slint::android::android_activity::{AndroidApp, MainEvent, PollEvent};
-use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
-};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use crate::folders::{BACKDROP_H, BACKDROP_W, Entry, Folder, Layout, render_folder_backdrop};
 use crate::grid::{EditMode, Focus};
@@ -20,6 +18,7 @@ mod fonts;
 mod glass;
 mod settings;
 mod setup;
+mod switcher;
 
 mod loader;
 use crate::window::{COLUMNS, priority, resident};
@@ -273,6 +272,23 @@ impl Android {
         .unwrap_or_default()
     }
 
+    pub(super) fn has_brand_backdrop(&self, pkg: &str) -> bool {
+        if pkg.is_empty() {
+            return false;
+        }
+        self.call(|env, activity| {
+            let name = env.new_string(pkg)?;
+            env.call_method(
+                activity,
+                "hasBrandBackdrop",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&name)],
+            )?
+            .z()
+        })
+        .unwrap_or(false)
+    }
+
     pub(super) fn preview_language(&self, index: i32) {
         let _ = self.call(|env, activity| {
             env.call_method(activity, "previewLanguage", "(I)V", &[JValue::Int(index)])?;
@@ -346,6 +362,7 @@ impl Android {
         ui.set_copy_no_network(self.text("no_network").into());
         ui.set_copy_parental(self.text("control.parental").into());
         ui.set_copy_recent(self.text("home.recent").into());
+        ui.set_copy_switcher_hint(self.text("switcher.hint").into());
         ui.set_control_labels(ModelRc::new(VecModel::from(vec![
             self.text("control.home").into(),
             self.text("control.settings").into(),
@@ -386,12 +403,14 @@ impl Android {
             }
             let mut data = vec![0; 96 * 96];
             env.get_int_array_region(&pixels, 0, &mut data)?;
-            let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(96, 96);
-            for (out, pixel) in buffer.make_mut_slice().iter_mut().zip(data) {
+            let Some(mut buffer) = Pixels::rgba(96, 96, false) else {
+                return Ok(Image::default());
+            };
+            for (out, pixel) in buffer.bytes_mut().chunks_exact_mut(4).zip(data) {
                 let [a, r, g, b] = pixel.to_be_bytes();
-                *out = Rgba8Pixel::new(r, g, b, a);
+                out.copy_from_slice(&[r, g, b, a]);
             }
-            Ok(Image::from_rgba8(buffer))
+            Ok(buffer.into_image())
         });
         ui.set_avatar(photo.unwrap_or_default());
     }
@@ -404,6 +423,11 @@ impl Android {
         {
             ui.invoke_enter_home();
         }
+    }
+
+    fn return_reveal_state(&self) -> i32 {
+        self.call(|env, a| env.call_method(a, "returnRevealState", "()I", &[])?.i())
+            .unwrap_or(0)
     }
 
     fn neighbor(&self, id: u64) -> JniResult<Neighbor> {
@@ -693,6 +717,7 @@ struct State {
     menu: Option<MenuState>,
     shelf: String,
     shelf_active: bool,
+    pending_shelf_query: bool,
     cached_shelf: Option<CachedShelf>,
     shelf_language: String,
     neighbor_id: u64,
@@ -702,6 +727,15 @@ struct State {
     edit_mode: EditMode,
     order_dirty: bool,
     launched_app: Option<String>,
+    return_hold: Option<ReturnHold>,
+    switcher: switcher::SwitcherController,
+}
+
+struct ReturnHold {
+    package: String,
+    started: std::time::Instant,
+    focused_at: Option<std::time::Instant>,
+    revealed: bool,
 }
 
 impl State {
@@ -1007,8 +1041,13 @@ impl State {
             [b.red(), b.green(), b.blue()],
             ui.get_light_theme(),
         );
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, BACKDROP_W, BACKDROP_H);
-        ui.set_folder_backdrop(Image::from_rgba8(buf));
+        if let Some(mut buf) = Pixels::rgba(BACKDROP_W, BACKDROP_H, false) {
+            let len = buf.bytes_mut().len().min(bytes.len());
+            buf.bytes_mut()[..len].copy_from_slice(&bytes[..len]);
+            ui.set_folder_backdrop(buf.into_image());
+        } else {
+            ui.set_folder_backdrop(Image::default());
+        }
     }
 
     fn clear_folder_immediately(&mut self, ui: &Launcher) {
@@ -1778,12 +1817,14 @@ impl State {
         if self.loader.busy || !self.visible {
             return;
         }
-        let mut entries: Vec<(usize, GlobalRef)> = Vec::with_capacity(3);
+        // Keep deep-grid scrolling batches small (2 icons/frame) so GPU uploads stay under 16ms.
+        let batch_limit = if self.window.start > 0 { 2 } else { 3 };
+        let mut entries: Vec<(usize, GlobalRef)> = Vec::with_capacity(batch_limit);
         if let Some(fid) = self.open_folder
             && let Some(folder) = self.layout.folder_by_id(fid)
         {
             for app in &folder.apps {
-                if entries.len() >= 3 {
+                if entries.len() >= batch_limit {
                     break;
                 }
                 if !app.loaded && app.package != settings::PACKAGE {
@@ -1791,7 +1832,7 @@ impl State {
                 }
             }
         }
-        if entries.len() < 3 {
+        if entries.len() < batch_limit {
             'outer: for slot in
                 priority(self.window.clone(), self.selected).chain(0..self.window.start.min(COLUMNS))
             {
@@ -1802,7 +1843,7 @@ impl State {
                     Entry::App(app) => {
                         if !app.loaded && app.package != settings::PACKAGE {
                             entries.push((app.id, app.entry.clone()));
-                            if entries.len() >= 3 {
+                            if entries.len() >= batch_limit {
                                 break 'outer;
                             }
                         }
@@ -1811,7 +1852,7 @@ impl State {
                         for app in folder.apps.iter().take(FOLDER_PREVIEW) {
                             if !app.loaded && app.package != settings::PACKAGE {
                                 entries.push((app.id, app.entry.clone()));
-                                if entries.len() >= 3 {
+                                if entries.len() >= batch_limit {
                                     break 'outer;
                                 }
                             }
@@ -2024,7 +2065,26 @@ impl State {
                 }
                 self.update_posters(ui, false);
             }
+            Output::SwitcherPreview {
+                package,
+                width,
+                pixels,
+            } => {
+                self.apply_switcher_preview(ui, epoch, package, width, pixels);
+                if self.loader.busy {
+                    return;
+                }
+            }
+            Output::SwitcherIcon { package, icon } => {
+                self.apply_switcher_icon(ui, epoch, package, icon);
+                if self.loader.busy {
+                    return;
+                }
+            }
             _ => (),
+        }
+        if self.switcher.state.is_some() {
+            self.load_next_switcher_preview(ui);
         }
         self.load_next(ui);
     }
@@ -2149,6 +2209,21 @@ impl State {
                 changed = true;
             }
         }
+        if row == 0 || resumed {
+            let brand_pkg = if !pkg.is_empty() && pkg != settings::PACKAGE {
+                pkg
+            } else {
+                ""
+            };
+            let available = !brand_pkg.is_empty() && self.android.has_brand_backdrop(brand_pkg);
+            if ui.get_brand_package().as_str() != brand_pkg || ui.get_brand_available() != available
+            {
+                ui.set_brand_package(brand_pkg.into());
+                ui.set_brand_available(available);
+                ui.set_check_wall(true);
+                ui.window().request_redraw();
+            }
+        }
         if changed || (resumed && !pkg.is_empty()) {
             if !pkg.is_empty() {
                 ui.set_gear(pkg == settings::PACKAGE);
@@ -2175,42 +2250,53 @@ impl State {
             }
             let query =
                 allowed && (resumed || cached.is_none_or(|m| m.fetched.elapsed().as_secs() >= 60));
-            let permission_needed = if query || self.shelf_active {
-                self.shelf_active = query;
-                self.android
-                    .call(|env, activity| {
-                        let name = env.new_string(if query { pkg } else { "" })?;
-                        env.call_method(
-                            activity,
-                            "requestShelf",
-                            "(Ljava/lang/String;JZZ)Z",
-                            &[
-                                JValue::Object(&name),
-                                JValue::Long(self.shelf_epoch as i64),
-                                JValue::Bool(cached.is_some() as u8),
-                                JValue::Bool(resumed as u8),
-                            ],
-                        )?
-                        .z()
-                    })
-                    .ok()
+            let defer_jni =
+                row == 0 && !resumed && ui.get_enable_motion() && ui.get_entrance() >= 1.0;
+            if defer_jni && (query || self.shelf_active) {
+                // Defer JNI requestShelf until the 220ms Dock focus settle finishes so
+                // rapid Dock Left/Right steps never block the first animation frame.
+                self.pending_shelf_query = true;
+                ui.set_offer_listings(false);
+                if !allowed && !pkg.is_empty() {
+                    self.cached_shelf = None;
+                }
+                ui.set_pending(false);
             } else {
-                Some(false)
-            };
-            ui.set_offer_listings(permission_needed == Some(true));
-            if !allowed && !pkg.is_empty() {
-                self.cached_shelf = None;
+                self.pending_shelf_query = false;
+                let permission_needed = if query || self.shelf_active {
+                    self.shelf_active = query;
+                    self.android
+                        .call(|env, activity| {
+                            let name = env.new_string(if query { pkg } else { "" })?;
+                            env.call_method(
+                                activity,
+                                "requestShelf",
+                                "(Ljava/lang/String;JZZ)Z",
+                                &[
+                                    JValue::Object(&name),
+                                    JValue::Long(self.shelf_epoch as i64),
+                                    JValue::Bool(cached.is_some() as u8),
+                                    JValue::Bool(resumed as u8),
+                                ],
+                            )?
+                            .z()
+                        })
+                        .ok()
+                } else {
+                    Some(false)
+                };
+                ui.set_offer_listings(permission_needed == Some(true));
+                if !allowed && !pkg.is_empty() {
+                    self.cached_shelf = None;
+                }
+                ui.set_pending(query && permission_needed == Some(false));
             }
-            ui.set_pending(query && permission_needed == Some(false));
             if !pkg.is_empty() {
                 ui.set_brand(if pkg == settings::PACKAGE {
                     Color::from_rgb_u8(185, 194, 187)
                 } else {
                     app.unwrap().color
                 });
-                if changed && (ui.get_enable_shelf() || !ui.get_custom_wall()) {
-                    ui.invoke_reveal();
-                }
             }
         }
         let hero_row = selected_entry
@@ -2229,9 +2315,47 @@ impl State {
             self.reset_neighbor(ui);
             self.update_posters(ui, true);
         }
-        if window_changed {
+        if window_changed || row > 0 {
             self.load_next(ui);
         }
+    }
+
+    fn commit_shelf_query(&mut self, ui: &Launcher) {
+        if !self.pending_shelf_query || !self.visible {
+            return;
+        }
+        self.pending_shelf_query = false;
+        let pkg = self.shelf.as_str();
+        let allowed = !pkg.is_empty() && pkg != settings::PACKAGE && ui.get_enable_shelf();
+        let cached = self
+            .cached_shelf
+            .as_ref()
+            .filter(|m| allowed && m.package == pkg);
+        let query = allowed && cached.is_none_or(|m| m.fetched.elapsed().as_secs() >= 60);
+        let permission_needed = if query || self.shelf_active {
+            self.shelf_active = query;
+            self.android
+                .call(|env, activity| {
+                    let name = env.new_string(if query { pkg } else { "" })?;
+                    env.call_method(
+                        activity,
+                        "requestShelf",
+                        "(Ljava/lang/String;JZZ)Z",
+                        &[
+                            JValue::Object(&name),
+                            JValue::Long(self.shelf_epoch as i64),
+                            JValue::Bool(cached.is_some() as u8),
+                            JValue::Bool(0u8),
+                        ],
+                    )?
+                    .z()
+                })
+                .ok()
+        } else {
+            Some(false)
+        };
+        ui.set_offer_listings(permission_needed == Some(true));
+        ui.set_pending(query && permission_needed == Some(false));
     }
 
     fn save(&self) -> JniResult<()> {
@@ -2296,6 +2420,7 @@ impl State {
 
     fn finish_close(&mut self, ui: &Launcher) {
         let was_menu = ui.get_closing() && !ui.get_settings_title().is_empty();
+        self.return_hold = None;
         ui.set_closing(false);
         if was_menu || (!ui.get_settings_shown() && !ui.get_settings_title().is_empty()) {
             self.finish_settings_close(ui);
@@ -2354,17 +2479,18 @@ impl State {
         self.window = start..end;
     }
 
-    fn begin_app_return(&mut self, ui: &Launcher) {
+    fn begin_app_return(&mut self, ui: &Launcher, resume: &glass::Resume) -> bool {
         let Some(package) = self.launched_app.take() else {
-            return;
+            return false;
         };
-        if ui.get_starting()
+        if !ui.get_enable_motion()
+            || ui.get_starting()
             || ui.get_setup_page() >= 0
             || !ui.get_settings_title().is_empty()
             || ui.get_panel() >= 0
             || ui.get_quick() >= 0
         {
-            return;
+            return false;
         }
         let open_id = self.open_folder;
         let folder_idx = self.folder_focus;
@@ -2375,11 +2501,14 @@ impl State {
         let android = self.android.clone();
         let shelf = self.shelf.clone();
         let Some(app) = self.focused_app_mut() else {
-            return;
+            return false;
         };
         if app.package != package || app.package == settings::PACKAGE {
-            return;
+            return false;
         }
+        // Flush any pending 220ms shelf-settle debounce so Frame 1 restores the
+        // returning app's exact backdrop instead of the previously focused icon's.
+        ui.invoke_commit_shelf_target();
         let mut reloaded = false;
         let mut brand_update = None;
         if !app.loaded {
@@ -2419,10 +2548,51 @@ impl State {
                 .and_then(|mask| i_slint_renderer_skia::composite_banner(&icon, &mask, color))
                 .unwrap_or_default(),
         );
-        ui.set_transition_progress(0.85);
+        let now = std::time::Instant::now();
+        let bits = self.android.return_reveal_state();
+        let revealed = (bits & 2) != 0;
+        resume.close_revealed.set(revealed);
+        self.return_hold = Some(ReturnHold {
+            package,
+            started: now,
+            focused_at: ((bits & 1) != 0).then_some(now),
+            revealed,
+        });
+        ui.set_transition_progress(1.0);
         ui.set_preparing_transition(true);
         ui.set_captured(false);
         ui.set_closing(true);
+        !revealed
+    }
+
+    fn poll_return_reveal(&mut self, ui: &Launcher, resume: &glass::Resume, from_focus: bool) -> bool {
+        if !ui.get_closing() || !ui.get_settings_title().is_empty() {
+            self.return_hold = None;
+            resume.close_revealed.set(false);
+            return true;
+        }
+        let Some(hold) = self.return_hold.as_mut() else {
+            return true;
+        };
+        if hold.revealed {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        let bits = self.android.return_reveal_state();
+        if from_focus || (bits & 1) != 0 {
+            hold.focused_at.get_or_insert(now);
+        }
+        let total_ms = now.saturating_duration_since(hold.started).as_millis();
+        let focus_ms = hold
+            .focused_at
+            .map_or(0, |t| now.saturating_duration_since(t).as_millis());
+        if (bits & 2) != 0 || focus_ms >= 180 || total_ms >= 320 {
+            hold.revealed = true;
+            resume.close_revealed.set(true);
+            ui.window().request_redraw();
+            return true;
+        }
+        false
     }
 
     fn activate(&mut self, ui: &Launcher) {
@@ -2512,6 +2682,8 @@ impl State {
                 .unwrap_or(false)
             {
                 ui.set_message(self.android.text("error.card").into());
+            } else if !self.shelf.is_empty() {
+                self.launched_app = Some(self.shelf.clone());
             }
             return;
         }
@@ -2524,11 +2696,14 @@ impl State {
                         return;
                     }
                     Some(Entry::App(app)) => {
-                        if app.package == settings::PACKAGE {
+                        let is_settings = app.package == settings::PACKAGE;
+                        if is_settings {
                             self.open_settings(ui, true);
                             if ui.get_settings_title().is_empty() {
                                 return;
                             }
+                            // Never commit a pending brand-backdrop switch mid-Settings zoom.
+                            ui.invoke_cancel_shelf_settle();
                         } else {
                             ui.set_launch_face(
                                 ui.get_masks()
@@ -2540,6 +2715,8 @@ impl State {
                                     })
                                     .unwrap_or_default(),
                             );
+                            // Never trigger a Brand Backdrop slide underneath the expanding app card.
+                            ui.invoke_cancel_shelf_settle();
                         }
                         ui.set_transition_progress(0.0);
                         ui.set_preparing_transition(true);
@@ -2589,6 +2766,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         menu: None,
         shelf: String::new(),
         shelf_active: false,
+        pending_shelf_query: false,
         cached_shelf: None,
         shelf_language: String::new(),
         neighbor_id: 0,
@@ -2598,23 +2776,39 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         edit_mode: EditMode::Off,
         order_dirty: false,
         launched_app: None,
+        return_hold: None,
+        switcher: switcher::SwitcherController::default(),
     }));
 
     let resume = Rc::new(glass::Resume::default());
+    let reveal_timer = Rc::new(slint::Timer::default());
     let ui_for_resume = Rc::new(RefCell::new(slint::Weak::<Launcher>::default()));
     slint::android::init_with_event_listener(app, {
         let state = state.clone();
         let ui_for_resume = ui_for_resume.clone();
         let resume = resume.clone();
+        let reveal_timer = reveal_timer.clone();
         move |event| {
             if matches!(event, PollEvent::Main(MainEvent::Pause))
                 && let Some(ui) = ui_for_resume.borrow().upgrade()
             {
+                ui.invoke_cancel_press();
+                state.borrow_mut().switcher.home_visit_noted = false;
                 if !ui.get_submitted() {
                     ui.set_launching(false);
                 }
                 if ui.get_closing() {
-                    state.borrow_mut().finish_close(&ui);
+                    reveal_timer.stop();
+                    resume.close_revealed.set(false);
+                    let mut s = state.borrow_mut();
+                    // Transient Pause before the close animation ever became visible:
+                    // preserve the package so the immediate Resume still animates it.
+                    if let Some(hold) = s.return_hold.take()
+                        && !hold.revealed
+                    {
+                        s.launched_app = Some(hold.package);
+                    }
+                    s.finish_close(&ui);
                 }
             }
             if matches!(event, PollEvent::Main(MainEvent::TerminateWindow { .. }))
@@ -2624,7 +2818,12 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
             if matches!(event, PollEvent::Main(MainEvent::Stop)) {
                 if let Some(ui) = ui_for_resume.borrow().upgrade() {
+                    reveal_timer.stop();
+                    resume.close_revealed.set(false);
+                    ui.invoke_cancel_press();
                     let mut state = state.borrow_mut();
+                    state.switcher.home_visit_noted = false;
+                    state.return_hold = None;
                     ui.set_launching(false);
                     ui.set_closing(false);
                     if !ui.get_settings_shown() && !ui.get_settings_title().is_empty() {
@@ -2634,6 +2833,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_prepare_menu(false);
                     }
                     state.exit_edit(&ui);
+                    if state.switcher.state.is_some() || ui.get_switcher_open() {
+                        state.finish_switcher_close(&ui);
+                    }
                     if state.closing_folder.is_some() {
                         state.finish_folder_close(&ui);
                     }
@@ -2696,17 +2898,26 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
             if matches!(event, PollEvent::Main(MainEvent::GainedFocus)) {
                 if let Some(ui) = ui_for_resume.borrow().upgrade() {
-                    state.borrow_mut().poll_rename(&ui);
-                    state.borrow().android.entrance(&ui);
-                    state.borrow().refresh_quick(&ui);
+                    let mut s = state.borrow_mut();
+                    s.poll_rename(&ui);
+                    s.poll_switcher(&ui);
+                    s.android.entrance(&ui);
+                    s.refresh_quick(&ui);
+                    if s.poll_return_reveal(&ui, &resume, true) {
+                        reveal_timer.stop();
+                    }
                 }
             }
             if matches!(event, PollEvent::Main(MainEvent::Resume { .. })) {
                 if let Some(ui) = ui_for_resume.borrow().upgrade() {
+                    ui.invoke_cancel_press();
                     ui.set_message("".into());
                     ui.set_launching(false);
+                    reveal_timer.stop();
+                    resume.close_revealed.set(false);
                     state.borrow_mut().finish_close(&ui);
-                    if !state.borrow().visible
+                    let returning_app = state.borrow().launched_app.is_some();
+                    if (!state.borrow().visible || returning_app)
                         && !state.borrow().layout.entries.is_empty()
                     {
                         // Reuse CPU-side images (ES 3) or reload only the visible row (ES 2)
@@ -2714,9 +2925,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         // until after Frame 1 / close animation completes.
                         {
                             let mut s = state.borrow_mut();
+                            let was_hidden = !s.visible;
                             s.visible = true;
                             ui.set_active(true);
-                            if !resume.es3.get() {
+                            if was_hidden && !resume.es3.get() {
                                 s.reload_visible_row(&ui);
                             }
                         }
@@ -2727,7 +2939,31 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         state.borrow_mut().refresh(&ui);
                     }
                     state.borrow().android.entrance(&ui);
-                    state.borrow_mut().begin_app_return(&ui);
+                    let opening_switcher = state.borrow_mut().poll_switcher(&ui);
+                    let wait_reveal = if opening_switcher {
+                        false
+                    } else {
+                        state.borrow_mut().begin_app_return(&ui, &resume)
+                    };
+                    if wait_reveal {
+                        let weak = ui.as_weak();
+                        let state = state.clone();
+                        let resume = resume.clone();
+                        let timer_stop = reveal_timer.clone();
+                        reveal_timer.start(
+                            slint::TimerMode::Repeated,
+                            std::time::Duration::from_millis(16),
+                            move || {
+                                let Some(ui) = weak.upgrade() else {
+                                    timer_stop.stop();
+                                    return;
+                                };
+                                if state.borrow_mut().poll_return_reveal(&ui, &resume, false) {
+                                    timer_stop.stop();
+                                }
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -2956,6 +3192,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     _ => next,
                 };
+                state.note_home_interaction_once();
                 state.sync_focus(&ui);
             }
         }
@@ -3067,6 +3304,87 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    ui.on_switcher_move({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |delta| {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().switcher_move(&ui, delta);
+            }
+        }
+    });
+    ui.on_switcher_dismiss({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().switcher_dismiss(&ui);
+            }
+        }
+    });
+    ui.on_switcher_activate({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().switcher_activate(&ui);
+            }
+        }
+    });
+    ui.on_switcher_close({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().close_switcher(&ui);
+            }
+        }
+    });
+    ui.on_switcher_closed({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().finish_switcher_close(&ui);
+            }
+        }
+    });
+    ui.on_switcher_launch_ready({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().switcher_launch_ready(&ui);
+            }
+        }
+    });
+    ui.on_switcher_dismiss_finished({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().finish_switcher_dismiss(&ui);
+            }
+        }
+    });
+    ui.on_switcher_select({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |idx| {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().switcher_select(&ui, idx as usize);
+            }
+        }
+    });
+    ui.on_switcher_poll({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().poll_switcher(&ui);
+            }
+        }
+    });
     ui.on_restore_app({
         let weak = ui.as_weak();
         let state = state.clone();
@@ -3117,6 +3435,15 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         move |settled| {
             if let Some(ui) = weak.upgrade() {
                 state.borrow_mut().update_posters(&ui, settled);
+            }
+        }
+    });
+    ui.on_shelf_settled({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().commit_shelf_query(&ui);
             }
         }
     });
@@ -3236,6 +3563,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 let package = app.package.clone();
                 let activity = app.activity.clone();
                 let category = app.category.clone();
+                state.switcher.home_visit_noted = false;
                 state.launched_app = Some(package.clone());
                 let weak = ui.as_weak();
                 // Dispatch startActivity off the UI thread so Binder IPC does not
@@ -3306,24 +3634,45 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                let mut s = state.borrow_mut();
-                s.poll_rename(&ui);
-                let wall = s
+                let busy = ui.get_launching()
+                    || ui.get_closing()
+                    || ui.get_switcher_animating()
+                    || ui.get_folder_animating()
+                    || ui.get_menu_cached();
+                let bits = state
+                    .borrow()
                     .android
-                    .call(|env, a| env.call_method(a, "wallpaperChanged", "()I", &[])?.i())
+                    .call(|env, a| env.call_method(a, "pollTickStatus", "()I", &[])?.i())
                     .unwrap_or(0);
-                if wall == 2 {
+                if bits & 8 != 0 {
+                    state.borrow_mut().poll_switcher(&ui);
+                }
+                if busy {
+                    return;
+                }
+                let mut s = state.borrow_mut();
+                if bits & 16 != 0 {
+                    s.poll_rename(&ui);
+                }
+                if s.switcher.state.is_some() {
+                    s.poll_switcher(&ui);
+                }
+                if bits & 2 != 0 {
                     s.android.preferences(&ui);
                     s.show_page(&ui, ui.get_setting_index());
                     s.sync_focus_inner(&ui, true);
-                } else if wall == 1 {
+                } else if bits & 1 != 0 {
+                    let pkg = ui.get_brand_package().to_string();
+                    if !pkg.is_empty() {
+                        let available = s.android.has_brand_backdrop(&pkg);
+                        if ui.get_brand_available() != available {
+                            ui.set_brand_available(available);
+                        }
+                    }
                     ui.set_check_wall(true);
                     ui.window().request_redraw();
                 }
-                if s.android
-                    .call(|env, a| env.call_method(a, "photoChanged", "()Z", &[])?.z())
-                    .unwrap_or(false)
-                {
+                if bits & 4 != 0 {
                     s.android.avatar(&ui);
                     if ui.get_section() == "accounts" {
                         s.show_page(&ui, ui.get_setting_index());

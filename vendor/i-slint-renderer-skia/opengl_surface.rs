@@ -96,37 +96,35 @@ impl super::Surface for OpenGLSurface {
     fn trim_idle(&self) {
         if self.ensure_context_current().is_err() { return; }
         let mut ctx = self.gr_context.borrow_mut();
-        #[cfg(target_os = "android")]
-        if self.gles3 {
-            // Return idle menu layers first. Ganesh's budget excludes borrowed
-            // GL textures, so let it select unlocked entries by budget directly.
-            // Restore the animation budget before the next input event.
-            ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
-            let active = ctx.resource_cache_limit();
-            const IDLE: usize = 2 * 1024 * 1024;
-            if active > IDLE {
-                ctx.set_resource_cache_limit(IDLE);
-                ctx.set_resource_cache_limit(active);
-            }
-            ctx.flush_and_submit();
+        // Foreground idle: discard disposable scratch FBOs only so resident grid icons,
+        // G2 masks, and glyph atlases stay hot in VRAM and never stall the next D-pad tap.
+        ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
+        ctx.flush_and_submit();
+    }
+
+    #[cfg(target_os = "android")]
+    fn trim_background(&self) {
+        if self.ensure_context_current().is_err() { return; }
+        let mut ctx = self.gr_context.borrow_mut();
+        ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
+        let idle_budget = if self.gles3 { 2 * 1024 * 1024 } else { 4 * 1024 * 1024 };
+        let active = ctx.resource_cache_limit();
+        if active > idle_budget {
+            ctx.set_resource_cache_limit(idle_budget);
+            ctx.set_resource_cache_limit(active);
+        }
+        ctx.flush_and_submit();
+    }
+
+    #[cfg(target_os = "android")]
+    fn trim_scratch(&self) {
+        if self.ensure_context_current().is_err() {
             return;
         }
-        const IDLE_BUDGET: usize = 8 * 1024 * 1024;
-        let excess = ctx.resource_cache_usage().resource_bytes.saturating_sub(IDLE_BUDGET);
-        if excess != 0 {
-            // Prefer disposable scratch buffers over recently used icons.
-            ctx.purge_unlocked_resource_bytes(excess, true);
-            // Ganesh derives the purge target from total bytes, including
-            // borrowed textures, but tests it against budgeted bytes only.
-            // Apply the idle limit directly if the first pass fell short.
-            // setLimit evicts unlocked LRU entries synchronously.
-            let active_budget = ctx.resource_cache_limit();
-            if active_budget > IDLE_BUDGET && ctx.resource_cache_usage().resource_bytes > IDLE_BUDGET {
-                ctx.set_resource_cache_limit(IDLE_BUDGET);
-                ctx.set_resource_cache_limit(active_budget);
-            }
-            ctx.flush_and_submit();
-        }
+        let mut ctx = self.gr_context.borrow_mut();
+        // Release transient transition/overlay scratch surfaces without evicting resident icons.
+        ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
+        ctx.flush_and_submit();
     }
 
     fn new(

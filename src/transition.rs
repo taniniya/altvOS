@@ -12,11 +12,14 @@ pub enum Mode {
     OpenMenu,
     CloseApp,
     CloseMenu,
+    FadeOpenMenu,
+    FadeCloseMenu,
 }
 
 pub struct Transition {
     mode: Mode,
     warmup: u8,
+    holding: bool,
     elapsed: f32,
     duration: f32,
     done: bool,
@@ -28,6 +31,7 @@ impl Default for Transition {
         Self {
             mode: Mode::Idle,
             warmup: 0,
+            holding: false,
             elapsed: 0.0,
             duration: 0.36,
             done: false,
@@ -48,6 +52,7 @@ impl Transition {
         desired: Mode,
         captured: bool,
         menu_primed: bool,
+        close_revealed: bool,
         now: std::time::Instant,
     ) -> Step {
         if desired == Mode::Idle {
@@ -71,16 +76,30 @@ impl Transition {
             self.elapsed = 0.0;
             self.done = false;
             self.duration = match desired {
-                Mode::OpenApp | Mode::OpenMenu => 0.36,
-                Mode::CloseApp | Mode::CloseMenu => 0.32,
-                Mode::Idle => 0.36,
+                Mode::OpenApp | Mode::OpenMenu => 0.40,
+                Mode::CloseApp => 0.36,
+                Mode::CloseMenu => 0.32,
+                Mode::FadeOpenMenu => 0.18,
+                Mode::FadeCloseMenu => 0.16,
+                Mode::Idle => 0.40,
             };
             // Frame 1 just finished painting and uploading/caching layers.
             // Unprimed Settings gets one extra warmup frame before motion starts.
             self.warmup = match desired {
-                Mode::OpenMenu if !menu_primed => 1,
+                Mode::OpenMenu | Mode::FadeOpenMenu if !menu_primed => 1,
                 _ => 0,
             };
+            // Hold CloseApp at fullscreen (p = 1.0) until Android finishes
+            // uncovering LauncherActivity, with zero wasted redraws during hold.
+            self.holding = desired == Mode::CloseApp && !close_revealed;
+            if self.holding {
+                self.last_frame = None;
+                return Step {
+                    progress: None,
+                    preparing: Some(true),
+                    redraw: false,
+                };
+            }
             if self.warmup == 0 {
                 self.last_frame = Some(now);
                 return Step {
@@ -93,6 +112,29 @@ impl Transition {
             return Step {
                 progress: None,
                 preparing: Some(true),
+                redraw: true,
+            };
+        }
+
+        if self.holding {
+            if !close_revealed {
+                return Step {
+                    progress: None,
+                    preparing: None,
+                    redraw: false,
+                };
+            }
+            self.holding = false;
+            self.last_frame = Some(now);
+            self.elapsed = (1.0 / 60.0_f32).min(self.duration);
+            let t = (self.elapsed / self.duration).clamp(0.0, 1.0);
+            let progress = progress_for(self.mode, t);
+            if self.elapsed >= self.duration {
+                self.done = true;
+            }
+            return Step {
+                progress: Some(progress),
+                preparing: Some(false),
                 redraw: true,
             };
         }
@@ -146,6 +188,7 @@ impl Transition {
     fn reset(&mut self) {
         self.mode = Mode::Idle;
         self.warmup = 0;
+        self.holding = false;
         self.elapsed = 0.0;
         self.done = false;
         self.last_frame = None;
@@ -156,22 +199,23 @@ pub fn progress_for(mode: Mode, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
         return match mode {
-            Mode::CloseMenu => 1.0,
-            Mode::CloseApp => 0.85,
+            Mode::CloseApp | Mode::CloseMenu | Mode::FadeCloseMenu => 1.0,
             _ => 0.0,
         };
     }
     if t >= 1.0 {
         return match mode {
-            Mode::CloseApp | Mode::CloseMenu => 0.0,
+            Mode::CloseApp | Mode::CloseMenu | Mode::FadeCloseMenu => 0.0,
             _ => 1.0,
         };
     }
-    let e = cubic_bezier(0.22, 0.61, 0.36, 1.0, t);
     match mode {
-        Mode::OpenApp | Mode::OpenMenu => e,
-        Mode::CloseMenu => 1.0 - e,
-        Mode::CloseApp => 0.85 * (1.0 - e),
+        // Spring-loaded takeoff out of the compressed tile press, then smooth deceleration.
+        Mode::OpenApp | Mode::OpenMenu => cubic_bezier(0.18, 0.72, 0.28, 1.0, t),
+        Mode::FadeOpenMenu => cubic_bezier(0.22, 0.61, 0.36, 1.0, t),
+        Mode::CloseMenu | Mode::FadeCloseMenu => 1.0 - cubic_bezier(0.22, 0.61, 0.36, 1.0, t),
+        // Fast detachment from screen edges, then soft tvOS magnetic settle into the tile.
+        Mode::CloseApp => 1.0 - cubic_bezier(0.18, 0.78, 0.24, 1.0, t),
         Mode::Idle => 0.0,
     }
 }
@@ -552,6 +596,635 @@ impl MenuTransition {
     }
 }
 
+/// Crossfade duration (seconds) matching the tvOS Top Shelf reference.
+pub const WALL_FADE_SECS: f32 = 0.230;
+/// Total directional slide duration (seconds) for the incoming layer.
+pub const WALL_SLIDE_SECS: f32 = 0.480;
+/// Initial horizontal UV offset (~5.8% of screen width, ~111 px at 1080p).
+pub const WALL_SLIDE_AMPLITUDE: f32 = 0.058;
+const WALL_SLIDE_OMEGA: f32 = 10.2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallMode {
+    /// Outgoing texture fades out stationary while incoming fades in and slides to center.
+    TexToTex,
+    /// Gradient transitions to an incoming texture that fades in and slides to center.
+    GradToTex,
+    /// Outgoing texture (or Settings gear) fades out stationary.
+    TexToGrad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallSample {
+    /// Active mode while animating (`None` when settled).
+    pub mode: Option<WallMode>,
+    /// Mode that completed on this exact step (`TexToGrad` callers use this to release old art).
+    pub finished: Option<WallMode>,
+    /// Smoothstep fade value in `[0.0, 1.0]`:
+    /// incoming opacity for `TexToTex`/`GradToTex`, remaining outgoing opacity for `TexToGrad`.
+    pub alpha: f32,
+    /// Outgoing wallpaper dim captured at transition start.
+    pub prev_wall_dim: f32,
+    /// Current horizontal UV offset for the incoming layer (`-0.058..+0.058 -> 0.0`).
+    pub offset: f32,
+    /// Frozen horizontal UV offset for the outgoing layer.
+    pub prev_offset: f32,
+    /// True once the 230 ms crossfade phase is done (outgoing textures can be freed early).
+    pub fade_done: bool,
+    /// True while animation still needs further frames.
+    pub active: bool,
+}
+
+impl Default for WallSample {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            finished: None,
+            alpha: 1.0,
+            prev_wall_dim: 0.0,
+            offset: 0.0,
+            prev_offset: 0.0,
+            fade_done: true,
+            active: false,
+        }
+    }
+}
+
+/// Shared tvOS-style Top Shelf wallpaper & Settings gear transition core.
+///
+/// Decouples the fast uniform crossfade (~230 ms smoothstep) from the longer
+/// critically-damped spring slide (~680 ms, ±5.8% screen width) of the
+/// incoming layer, while keeping the outgoing layer stationary.
+#[derive(Default)]
+pub struct WallTransition {
+    mode: Option<WallMode>,
+    elapsed: f32,
+    duration: f32,
+    start_offset: f32,
+    current_offset: f32,
+    prev_offset: f32,
+    prev_wall_dim: f32,
+    last_frame: Option<std::time::Instant>,
+}
+
+pub fn smoothstep01(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Normalized critically-damped spring displacement in `[1.0 -> 0.0]` over `WALL_SLIDE_SECS`.
+pub fn wall_slide_factor(elapsed: f32) -> f32 {
+    if elapsed <= 0.0 {
+        return 1.0;
+    }
+    if elapsed >= WALL_SLIDE_SECS {
+        return 0.0;
+    }
+    let raw = |t: f32| {
+        let wt = WALL_SLIDE_OMEGA * t;
+        (1.0 + wt) * (-wt).exp()
+    };
+    let tail = raw(WALL_SLIDE_SECS);
+    ((raw(elapsed) - tail) / (1.0 - tail)).clamp(0.0, 1.0)
+}
+
+impl WallTransition {
+    pub fn is_active(&self) -> bool {
+        self.mode.is_some()
+    }
+
+    pub fn mode(&self) -> Option<WallMode> {
+        self.mode
+    }
+
+    pub fn prev_wall_dim(&self) -> f32 {
+        self.prev_wall_dim
+    }
+
+    pub fn reset(&mut self) {
+        self.mode = None;
+        self.elapsed = 0.0;
+        self.duration = 0.0;
+        self.start_offset = 0.0;
+        self.current_offset = 0.0;
+        self.prev_offset = 0.0;
+        self.prev_wall_dim = 0.0;
+        self.last_frame = None;
+    }
+
+    /// Start a new transition.
+    ///
+    /// `direction`: `-1` when moving left in the Dock (incoming enters from left,
+    /// sliding left-to-right), `+1` when moving right (incoming enters from right,
+    /// sliding right-to-left), `0` for an in-place crossfade without horizontal slide.
+    pub fn start(
+        &mut self,
+        mode: WallMode,
+        direction: i8,
+        prev_wall_dim: f32,
+        enable_motion: bool,
+    ) {
+        if !enable_motion {
+            self.reset();
+            return;
+        }
+        let prev_offset = self.current_offset;
+        let dir = match mode {
+            WallMode::TexToGrad => 0,
+            WallMode::TexToTex | WallMode::GradToTex => direction.clamp(-1, 1),
+        };
+        let start_offset = dir as f32 * WALL_SLIDE_AMPLITUDE;
+        self.mode = Some(mode);
+        self.elapsed = 0.0;
+        self.duration = if dir != 0 {
+            WALL_SLIDE_SECS
+        } else {
+            WALL_FADE_SECS
+        };
+        self.start_offset = start_offset;
+        self.current_offset = start_offset;
+        self.prev_offset = prev_offset;
+        self.prev_wall_dim = prev_wall_dim;
+        self.last_frame = None;
+    }
+
+    /// Advance the transition for the current render frame.
+    pub fn sample(&mut self, now: std::time::Instant) -> WallSample {
+        let Some(mode) = self.mode else {
+            return WallSample::default();
+        };
+        if let Some(prev) = self.last_frame.replace(now) {
+            let dt = now
+                .saturating_duration_since(prev)
+                .as_secs_f32()
+                .clamp(0.004, 0.034);
+            self.elapsed = (self.elapsed + dt).min(self.duration);
+        }
+        let fade_raw = (self.elapsed / WALL_FADE_SECS).clamp(0.0, 1.0);
+        let fade = smoothstep01(fade_raw);
+        let fade_done = fade_raw >= 1.0;
+        let alpha = match mode {
+            WallMode::TexToGrad => 1.0 - fade,
+            WallMode::TexToTex | WallMode::GradToTex => fade,
+        };
+        let offset = if self.start_offset != 0.0 {
+            self.start_offset * wall_slide_factor(self.elapsed)
+        } else {
+            0.0
+        };
+        self.current_offset = offset;
+        if self.elapsed >= self.duration {
+            self.reset();
+            return WallSample {
+                mode: None,
+                finished: Some(mode),
+                alpha: if mode == WallMode::TexToGrad { 0.0 } else { 1.0 },
+                prev_wall_dim: 0.0,
+                offset: 0.0,
+                prev_offset: 0.0,
+                fade_done: true,
+                active: false,
+            };
+        }
+        WallSample {
+            mode: Some(mode),
+            finished: None,
+            alpha,
+            prev_wall_dim: self.prev_wall_dim,
+            offset,
+            prev_offset: self.prev_offset,
+            fade_done,
+            active: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitcherPhase {
+    Closed,
+    Warmup,
+    Opening,
+    Open,
+    Closing,
+    LaunchingWarmup,
+    Launching,
+}
+
+/// Frame-paced animation state machine for the tvOS 27 App Switcher.
+///
+/// Advances strictly after each rendered frame with clamped `dt` (8..34 ms),
+/// waits for Home Screen GPU capture when needed, uses an exact critically-damped
+/// physical spring for horizontal card scrolling, and gives launch expansion a
+/// warmup frame before signaling Android `startActivity`.
+pub struct SwitcherTransition {
+    epoch: i32,
+    phase: SwitcherPhase,
+    open_p: f32,
+    open_start: f32,
+    open_elapsed: f32,
+    open_duration: f32,
+    launch_p: f32,
+    launch_elapsed: f32,
+    launch_signaled: bool,
+    scroll_pos: f32,
+    scroll_vel: f32,
+    scroll_initialized: bool,
+    dismiss_active: bool,
+    dismiss_p: f32,
+    dismiss_elapsed: f32,
+    bump_seq: i32,
+    bump_elapsed: f32,
+    bump_active: bool,
+    last_frame: Option<std::time::Instant>,
+}
+
+impl Default for SwitcherTransition {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            phase: SwitcherPhase::Closed,
+            open_p: 0.0,
+            open_start: 0.0,
+            open_elapsed: 0.0,
+            open_duration: 0.26,
+            launch_p: 0.0,
+            launch_elapsed: 0.0,
+            launch_signaled: false,
+            scroll_pos: 0.0,
+            scroll_vel: 0.0,
+            scroll_initialized: false,
+            dismiss_active: false,
+            dismiss_p: 0.0,
+            dismiss_elapsed: 0.0,
+            bump_seq: 0,
+            bump_elapsed: 0.0,
+            bump_active: false,
+            last_frame: None,
+        }
+    }
+}
+
+pub struct SwitcherStep {
+    pub open_p: f32,
+    pub launch_p: f32,
+    pub scroll_pos: f32,
+    pub dismiss_p: f32,
+    pub home_bump: f32,
+    pub animating: bool,
+    pub redraw: bool,
+    pub closed: bool,
+    pub launch_ready: bool,
+    pub dismiss_done: bool,
+}
+
+impl SwitcherTransition {
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        epoch: i32,
+        open: bool,
+        capturing: bool,
+        has_cards: bool,
+        launching: bool,
+        target_focus: f32,
+        dismissing: bool,
+        bump_seq: i32,
+        enable_motion: bool,
+        now: std::time::Instant,
+    ) -> SwitcherStep {
+        if !open && !has_cards {
+            self.reset();
+            return SwitcherStep {
+                open_p: 0.0,
+                launch_p: 0.0,
+                scroll_pos: 0.0,
+                dismiss_p: 0.0,
+                home_bump: 0.0,
+                animating: false,
+                redraw: false,
+                closed: false,
+                launch_ready: false,
+                dismiss_done: false,
+            };
+        }
+
+        // Guarantee a fresh state on every new open session even when Android
+        // stopped the window mid-launch and AfterRendering never ran while closed.
+        if epoch != self.epoch {
+            self.reset();
+            self.epoch = epoch;
+            self.scroll_pos = target_focus;
+            self.scroll_vel = 0.0;
+            self.scroll_initialized = true;
+            self.bump_seq = bump_seq;
+        }
+
+        // Wait cleanly while Frame 0 captures the live Home Screen backbuffer.
+        if capturing {
+            self.scroll_pos = target_focus;
+            self.scroll_vel = 0.0;
+            self.scroll_initialized = true;
+            self.last_frame = None;
+            return SwitcherStep {
+                open_p: 0.0,
+                launch_p: 0.0,
+                scroll_pos: target_focus,
+                dismiss_p: 0.0,
+                home_bump: 0.0,
+                animating: true,
+                redraw: true,
+                closed: false,
+                launch_ready: false,
+                dismiss_done: false,
+            };
+        }
+
+        let dt = self
+            .last_frame
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| {
+                now.saturating_duration_since(prev)
+                    .as_secs_f32()
+                    .clamp(0.008, 0.034)
+            });
+
+        let mut closed = false;
+        let mut launch_ready = false;
+        let mut dismiss_done = false;
+
+        // Initialize scroll immediately on open so the active card starts centered.
+        if !self.scroll_initialized {
+            self.scroll_pos = target_focus;
+            self.scroll_vel = 0.0;
+            self.scroll_initialized = true;
+        }
+
+        // Phase transitions for enter / close / launch.
+        match self.phase {
+            SwitcherPhase::Closed => {
+                if open {
+                    if !enable_motion {
+                        self.phase = SwitcherPhase::Open;
+                        self.open_p = 1.0;
+                    } else {
+                        // Paint 1 warmup frame at open_p = 0 to prime layers before moving.
+                        self.phase = SwitcherPhase::Warmup;
+                        self.open_p = 0.0;
+                    }
+                    self.launch_p = 0.0;
+                    self.launch_elapsed = 0.0;
+                    self.launch_signaled = false;
+                }
+            }
+            SwitcherPhase::Warmup => {
+                if !open {
+                    self.reset();
+                    closed = true;
+                } else {
+                    self.phase = SwitcherPhase::Opening;
+                    self.open_start = 0.0;
+                    self.open_elapsed = 1.0 / 60.0;
+                    self.open_duration = 0.26;
+                    let t = (self.open_elapsed / self.open_duration).clamp(0.0, 1.0);
+                    self.open_p = cubic_bezier(0.20, 0.88, 0.28, 1.0, t);
+                }
+            }
+            SwitcherPhase::Opening => {
+                if launching {
+                    self.open_p = 1.0;
+                    self.launch_elapsed = 0.0;
+                    self.launch_signaled = false;
+                    if enable_motion {
+                        self.phase = SwitcherPhase::LaunchingWarmup;
+                        self.launch_p = 0.0;
+                    } else {
+                        self.phase = SwitcherPhase::Launching;
+                        self.launch_p = 1.0;
+                        self.launch_signaled = true;
+                        launch_ready = true;
+                    }
+                } else if !open {
+                    self.phase = SwitcherPhase::Closing;
+                    self.open_start = self.open_p;
+                    self.open_elapsed = 0.0;
+                    self.open_duration = 0.22 * self.open_start.max(0.25);
+                } else {
+                    self.open_elapsed = (self.open_elapsed + dt).min(self.open_duration);
+                    let t = (self.open_elapsed / self.open_duration).clamp(0.0, 1.0);
+                    self.open_p = self.open_start
+                        + (1.0 - self.open_start) * cubic_bezier(0.20, 0.88, 0.28, 1.0, t);
+                    if self.open_elapsed >= self.open_duration {
+                        self.open_p = 1.0;
+                        self.phase = SwitcherPhase::Open;
+                    }
+                }
+            }
+            SwitcherPhase::Open => {
+                if launching {
+                    self.launch_elapsed = 0.0;
+                    self.launch_signaled = false;
+                    if enable_motion {
+                        self.phase = SwitcherPhase::LaunchingWarmup;
+                        self.launch_p = 0.0;
+                    } else {
+                        self.phase = SwitcherPhase::Launching;
+                        self.launch_p = 1.0;
+                        self.launch_signaled = true;
+                        launch_ready = true;
+                    }
+                } else if !open {
+                    if !enable_motion {
+                        self.reset();
+                        closed = true;
+                    } else {
+                        self.phase = SwitcherPhase::Closing;
+                        self.open_start = self.open_p;
+                        self.open_elapsed = 1.0 / 60.0;
+                        self.open_duration = 0.22;
+                        let t = (self.open_elapsed / self.open_duration).clamp(0.0, 1.0);
+                        self.open_p =
+                            self.open_start * (1.0 - cubic_bezier(0.22, 0.72, 0.30, 1.0, t));
+                    }
+                }
+            }
+            SwitcherPhase::Closing => {
+                if open {
+                    self.phase = SwitcherPhase::Opening;
+                    self.open_start = self.open_p;
+                    self.open_elapsed = 0.0;
+                    self.open_duration = 0.26 * (1.0 - self.open_start).max(0.25);
+                } else {
+                    self.open_elapsed = (self.open_elapsed + dt).min(self.open_duration);
+                    let t = (self.open_elapsed / self.open_duration).clamp(0.0, 1.0);
+                    self.open_p = self.open_start * (1.0 - cubic_bezier(0.22, 0.72, 0.30, 1.0, t));
+                    if self.open_elapsed >= self.open_duration || self.open_p <= 0.001 {
+                        self.reset();
+                        closed = true;
+                    }
+                }
+            }
+            SwitcherPhase::LaunchingWarmup => {
+                if !launching {
+                    self.launch_p = 0.0;
+                    self.launch_elapsed = 0.0;
+                    self.launch_signaled = false;
+                    self.phase = if open {
+                        SwitcherPhase::Open
+                    } else {
+                        SwitcherPhase::Closing
+                    };
+                } else {
+                    const LAUNCH_DUR: f32 = 0.28;
+                    self.phase = SwitcherPhase::Launching;
+                    self.launch_elapsed = 1.0 / 60.0;
+                    let t = (self.launch_elapsed / LAUNCH_DUR).clamp(0.0, 1.0);
+                    self.launch_p = cubic_bezier(0.20, 0.82, 0.26, 1.0, t);
+                }
+            }
+            SwitcherPhase::Launching => {
+                if !launching {
+                    self.launch_p = 0.0;
+                    self.launch_elapsed = 0.0;
+                    self.launch_signaled = false;
+                    self.phase = if open {
+                        SwitcherPhase::Open
+                    } else {
+                        SwitcherPhase::Closing
+                    };
+                } else if self.launch_p < 1.0 {
+                    const LAUNCH_DUR: f32 = 0.28;
+                    self.launch_elapsed = (self.launch_elapsed + dt).min(LAUNCH_DUR);
+                    let t = (self.launch_elapsed / LAUNCH_DUR).clamp(0.0, 1.0);
+                    self.launch_p = cubic_bezier(0.20, 0.82, 0.26, 1.0, t);
+                    if self.launch_elapsed >= LAUNCH_DUR {
+                        self.launch_p = 1.0;
+                    }
+                    if !self.launch_signaled && self.launch_p >= 0.97 {
+                        self.launch_signaled = true;
+                        launch_ready = true;
+                    }
+                }
+            }
+        }
+
+        // Exact analytical critically-damped physical spring (zeta = 1.0, omega = 18 rad/s):
+        // gentle takeoff, natural momentum across rapid multi-taps, magnetic zero-overshoot settle.
+        let x = self.scroll_pos - target_focus;
+        let scrolling = if !enable_motion || (x.abs() < 0.0018 && self.scroll_vel.abs() < 0.01) {
+            self.scroll_pos = target_focus;
+            self.scroll_vel = 0.0;
+            false
+        } else {
+            const OMEGA: f32 = 18.0;
+            let exp = (-OMEGA * dt).exp();
+            let c2 = self.scroll_vel + OMEGA * x;
+            let next_x = (x + c2 * dt) * exp;
+            let next_v = (self.scroll_vel - OMEGA * c2 * dt) * exp;
+            self.scroll_pos = target_focus + next_x;
+            self.scroll_vel = next_v;
+            if next_x.abs() < 0.0018 && next_v.abs() < 0.01 {
+                self.scroll_pos = target_focus;
+                self.scroll_vel = 0.0;
+                false
+            } else {
+                true
+            }
+        };
+
+        // Simultaneous dismiss fly-up animation.
+        if dismissing {
+            if !self.dismiss_active {
+                self.dismiss_active = true;
+                self.dismiss_elapsed = 0.0;
+                self.dismiss_p = if enable_motion { 0.0 } else { 1.0 };
+            }
+            if !enable_motion {
+                self.dismiss_p = 1.0;
+                self.dismiss_active = false;
+                dismiss_done = true;
+            } else {
+                const DISMISS_DUR: f32 = 0.26;
+                self.dismiss_elapsed = (self.dismiss_elapsed + dt).min(DISMISS_DUR);
+                let t = (self.dismiss_elapsed / DISMISS_DUR).clamp(0.0, 1.0);
+                self.dismiss_p = cubic_bezier(0.20, 0.85, 0.30, 1.0, t);
+                if self.dismiss_elapsed >= DISMISS_DUR {
+                    self.dismiss_p = 1.0;
+                    self.dismiss_active = false;
+                    dismiss_done = true;
+                }
+            }
+        } else {
+            self.dismiss_active = false;
+            self.dismiss_p = 0.0;
+            self.dismiss_elapsed = 0.0;
+        }
+
+        // Gentle vertical spring pulse on non-dismissible Home card.
+        if bump_seq != self.bump_seq {
+            self.bump_seq = bump_seq;
+            if enable_motion {
+                self.bump_active = true;
+                self.bump_elapsed = 0.0;
+            }
+        }
+        let home_bump = if self.bump_active {
+            const BUMP_DUR: f32 = 0.22;
+            self.bump_elapsed += dt;
+            if self.bump_elapsed >= BUMP_DUR {
+                self.bump_active = false;
+                self.bump_elapsed = 0.0;
+                0.0
+            } else {
+                (std::f32::consts::PI * (self.bump_elapsed / BUMP_DUR)).sin()
+            }
+        } else {
+            0.0
+        };
+
+        let phase_moving = matches!(
+            self.phase,
+            SwitcherPhase::Warmup
+                | SwitcherPhase::Opening
+                | SwitcherPhase::Closing
+                | SwitcherPhase::LaunchingWarmup
+        ) || (self.phase == SwitcherPhase::Launching && self.launch_p < 1.0);
+        let animating = phase_moving || scrolling || self.dismiss_active || self.bump_active;
+        if !animating {
+            self.last_frame = None;
+        }
+        SwitcherStep {
+            open_p: self.open_p,
+            launch_p: self.launch_p,
+            scroll_pos: self.scroll_pos,
+            dismiss_p: self.dismiss_p,
+            home_bump,
+            animating,
+            redraw: animating,
+            closed,
+            launch_ready,
+            dismiss_done,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = SwitcherPhase::Closed;
+        self.open_p = 0.0;
+        self.open_start = 0.0;
+        self.open_elapsed = 0.0;
+        self.launch_p = 0.0;
+        self.launch_elapsed = 0.0;
+        self.launch_signaled = false;
+        self.scroll_vel = 0.0;
+        self.scroll_initialized = false;
+        self.dismiss_active = false;
+        self.dismiss_p = 0.0;
+        self.dismiss_elapsed = 0.0;
+        self.bump_active = false;
+        self.bump_elapsed = 0.0;
+        self.last_frame = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,12 +1238,12 @@ mod tests {
         for _ in 0..3 {
             let mut frames = 0;
             // Frame 1 (warmup)
-            let s = tr.step(Mode::CloseMenu, true, true, t);
+            let s = tr.step(Mode::CloseMenu, true, true, true, t);
             assert_eq!(s.preparing, Some(false));
             assert!(s.redraw);
             loop {
                 t += Duration::from_micros(16_683);
-                let s = tr.step(Mode::CloseMenu, true, true, t);
+                let s = tr.step(Mode::CloseMenu, true, true, true, t);
                 frames += 1;
                 if let Some(p) = s.progress
                     && p <= 0.0
@@ -578,7 +1251,7 @@ mod tests {
                     break;
                 }
             }
-            tr.step(Mode::Idle, false, true, t);
+            tr.step(Mode::Idle, false, true, true, t);
             counts.push(frames);
         }
         assert_eq!(counts[0], counts[1]);
@@ -587,16 +1260,56 @@ mod tests {
     }
 
     #[test]
+    fn close_app_holds_until_revealed_then_collapses_smoothly() {
+        let mut tr = Transition::default();
+        let mut t = Instant::now();
+        // Frame 1 before window reveal: hold at p=1.0 without wasting redraws.
+        let s0 = tr.step(Mode::CloseApp, true, true, false, t);
+        assert_eq!(s0.preparing, Some(true));
+        assert_eq!(s0.progress, None);
+        assert!(!s0.redraw);
+
+        // Even after a 250ms wait, still holding cleanly without advancing elapsed.
+        t += Duration::from_millis(250);
+        let s1 = tr.step(Mode::CloseApp, true, true, false, t);
+        assert_eq!(s1.progress, None);
+        assert!(!s1.redraw);
+
+        // Reveal arrives: immediately starts collapsing on the very first step.
+        t += Duration::from_millis(20);
+        let s2 = tr.step(Mode::CloseApp, true, true, true, t);
+        assert_eq!(s2.preparing, Some(false));
+        assert!(s2.redraw);
+        let mut prev = s2.progress.unwrap();
+        assert!(prev < 1.0 && prev > 0.70, "expected crisp initial detach, got {prev}");
+
+        let mut frames = 1;
+        loop {
+            t += Duration::from_micros(16_683);
+            let s = tr.step(Mode::CloseApp, true, true, true, t);
+            frames += 1;
+            let p = s.progress.unwrap();
+            assert!(p <= prev);
+            prev = p;
+            if p <= 0.0 {
+                break;
+            }
+        }
+        assert_eq!(prev, 0.0);
+        assert!(frames >= 20 && frames <= 24, "got {frames}");
+    }
+
+    #[test]
     fn frame_hiccup_does_not_skip_easing_curve() {
         let mut tr = Transition::default();
         let mut t = Instant::now();
-        tr.step(Mode::OpenApp, true, true, t);
+        tr.step(Mode::OpenApp, true, true, true, t);
         // Simulate a 200ms stall (e.g. Binder IPC or cache upload)
         t += Duration::from_millis(200);
-        let s = tr.step(Mode::OpenApp, true, true, t);
+        let s = tr.step(Mode::OpenApp, true, true, true, t);
         let p = s.progress.unwrap();
-        // Bounded dt (34ms / 360ms = 0.094) keeps opening smoothly at takeoff
-        assert!(p > 0.0 && p < 0.28, "expected smooth takeoff, got {p}");
+        // Bounded dt (34ms / 400ms = 0.085) keeps spring takeoff smooth without skipping the curve.
+        assert!(p > 0.12 && p < 0.32, "expected spring takeoff, got {p}");
     }
 
     #[test]
@@ -876,5 +1589,278 @@ mod tests {
         assert!(reopened > closing && reopened < 1.0);
         assert_eq!(frame(false, false).progress, Some(0.0));
         assert!(!frame(false, false).redraw);
+    }
+
+    #[test]
+    fn wall_transition_decouples_fast_crossfade_from_directional_slide() {
+        let mut wt = WallTransition::default();
+        let mut now = Instant::now();
+        // Moving left in Dock (dir = -1): incoming starts shifted left (-0.058) and slides left-to-right toward 0.
+        wt.start(WallMode::TexToTex, -1, 0.2, true);
+        assert!(wt.is_active());
+        let first = wt.sample(now);
+        assert!(first.active);
+        assert_eq!(first.alpha, 0.0);
+        assert!((first.offset + WALL_SLIDE_AMPLITUDE).abs() < 1e-5);
+        assert_eq!(first.prev_offset, 0.0);
+        assert_eq!(first.prev_wall_dim, 0.2);
+
+        // Advance to 233 ms (14 frames @ 60 fps): crossfade completes while ~30% of slide remains.
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+        let mut prev_alpha = first.alpha;
+        let mut prev_offset = first.offset;
+        for _ in 0..14 {
+            now += tick;
+            let s = wt.sample(now);
+            assert!(s.alpha >= prev_alpha);
+            assert!(s.offset >= prev_offset && s.offset <= 0.0);
+            prev_alpha = s.alpha;
+            prev_offset = s.offset;
+        }
+        assert_eq!(prev_alpha, 1.0);
+        // At ~233 ms, remaining offset should be around -0.016 (~28% of -0.058).
+        assert!(
+            (-0.022..-0.012).contains(&prev_offset),
+            "expected ~28% slide remaining at 233ms, got {prev_offset}"
+        );
+
+        // Continue to completion (~680 ms total): settles cleanly to 0.0 and stops redrawing.
+        let mut settled = false;
+        for _ in 0..35 {
+            now += tick;
+            let s = wt.sample(now);
+            assert!(s.offset >= prev_offset && s.offset <= 0.0);
+            prev_offset = s.offset;
+            if !s.active {
+                assert_eq!(s.offset, 0.0);
+                assert_eq!(s.alpha, 1.0);
+                assert_eq!(s.finished, Some(WallMode::TexToTex));
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled);
+        assert!(!wt.is_active());
+    }
+
+    #[test]
+    fn wall_transition_right_direction_and_in_place_modes() {
+        let mut wt = WallTransition::default();
+        let mut now = Instant::now();
+        // Moving right in Dock (dir = +1): incoming starts shifted right (+0.058) and slides right-to-left.
+        wt.start(WallMode::GradToTex, 1, 0.0, true);
+        let s0 = wt.sample(now);
+        assert!((s0.offset - WALL_SLIDE_AMPLITUDE).abs() < 1e-5);
+        now += Duration::from_millis(100);
+        // Bounded dt clamps 100ms hiccup to 34ms so the curve is never skipped.
+        let s1 = wt.sample(now);
+        assert!(s1.offset > 0.045 && s1.offset < WALL_SLIDE_AMPLITUDE);
+        assert!(s1.alpha > 0.0 && s1.alpha < 0.25);
+
+        // Interrupt mid-slide with a second right move: outgoing freezes at s1.offset without snapping.
+        wt.start(WallMode::TexToTex, 1, 0.0, true);
+        let s2 = wt.sample(now);
+        assert!((s2.prev_offset - s1.offset).abs() < 1e-5);
+        assert!((s2.offset - WALL_SLIDE_AMPLITUDE).abs() < 1e-5);
+
+        // In-place change (dir = 0) finishes in ~230 ms with zero offset.
+        wt.start(WallMode::TexToTex, 0, 0.0, true);
+        let mut frames = 0;
+        loop {
+            now += Duration::from_secs_f32(1.0 / 60.0);
+            let s = wt.sample(now);
+            assert_eq!(s.offset, 0.0);
+            frames += 1;
+            if !s.active {
+                break;
+            }
+        }
+        assert!((14..=16).contains(&frames), "expected ~14 frames, got {frames}");
+
+        // TexToGrad fades out stationary even if a non-zero direction is passed.
+        wt.start(WallMode::TexToGrad, -1, 0.35, true);
+        assert_eq!(wt.mode(), Some(WallMode::TexToGrad));
+        assert_eq!(wt.prev_wall_dim(), 0.35);
+        let g0 = wt.sample(now);
+        assert_eq!(g0.offset, 0.0);
+        assert_eq!(g0.alpha, 1.0);
+        assert_eq!(g0.prev_wall_dim, 0.35);
+
+        // Disabled motion snaps immediately without activating.
+        wt.start(WallMode::TexToTex, -1, 0.0, false);
+        assert!(!wt.is_active());
+    }
+
+    #[test]
+    fn switcher_transition_paces_enter_scroll_launch_and_close() {
+        let mut st = SwitcherTransition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // Capture frame holds cleanly at open_p = 0 while waiting for GPU Home blit.
+        let cap = st.step(1, true, true, true, false, 3.0, false, 0, true, now);
+        assert_eq!(cap.open_p, 0.0);
+        assert_eq!(cap.scroll_pos, 3.0);
+        assert!(cap.redraw);
+
+        // Warmup frame stays at open_p = 0 so layers upload before motion starts.
+        now += tick;
+        let s0 = st.step(1, true, false, true, false, 3.0, false, 0, true, now);
+        assert_eq!(s0.open_p, 0.0);
+        assert_eq!(s0.scroll_pos, 3.0);
+        assert!(s0.animating);
+
+        // Enter animation completes smoothly in ~16 frames.
+        let mut prev = 0.0;
+        for _ in 0..20 {
+            now += tick;
+            let s = st.step(1, true, false, true, false, 3.0, false, 0, true, now);
+            assert!(s.open_p >= prev && s.open_p <= 1.0);
+            prev = s.open_p;
+        }
+        assert_eq!(prev, 1.0);
+
+        // Critically-damped spring takes off gently (<10% on frame 1) and settles with zero overshoot.
+        now += tick;
+        let sc = st.step(1, true, false, true, false, 2.0, false, 0, true, now);
+        assert!(
+            sc.scroll_pos < 2.98 && sc.scroll_pos > 2.90,
+            "expected gentle physical spring takeoff, got {}",
+            sc.scroll_pos
+        );
+        assert!(sc.animating);
+        let mut prev_pos = sc.scroll_pos;
+        for _ in 0..45 {
+            now += tick;
+            let s = st.step(1, true, false, true, false, 2.0, false, 0, true, now);
+            assert!(
+                s.scroll_pos <= prev_pos + 1e-5 && s.scroll_pos >= 2.0,
+                "spring overshot or reversed: {}",
+                s.scroll_pos
+            );
+            prev_pos = s.scroll_pos;
+        }
+        let settled = st.step(1, true, false, true, false, 2.0, false, 0, true, now + tick);
+        assert_eq!(settled.scroll_pos, 2.0);
+        assert!(!settled.animating);
+
+        // Launch paints 1 warmup frame at launch_p = 0, then signals launch_ready once at >= 0.97.
+        now += tick;
+        let lw = st.step(1, true, false, true, true, 2.0, false, 0, true, now);
+        assert_eq!(lw.launch_p, 0.0);
+        assert!(!lw.launch_ready);
+        let mut ready_count = 0;
+        for _ in 0..25 {
+            now += tick;
+            let s = st.step(1, true, false, true, true, 2.0, false, 0, true, now);
+            if s.launch_ready {
+                ready_count += 1;
+                assert!(s.launch_p >= 0.97, "expected launch_p >= 0.97, got {}", s.launch_p);
+            }
+        }
+        assert_eq!(ready_count, 1);
+
+        // Closing reverses cleanly and reports closed once at 0.
+        let mut st2 = SwitcherTransition::default();
+        let t2 = Instant::now();
+        st2.step(2, true, false, true, false, 1.0, false, 0, false, t2);
+        // Exercise dismiss and home bump transitions as well.
+        let d0 = st2.step(2, true, false, true, false, 1.0, true, 1, true, t2 + tick);
+        assert!(d0.redraw && d0.home_bump > 0.0);
+        let mut dismiss_seen = false;
+        for i in 2..25 {
+            let s = st2.step(2, true, false, true, false, 1.0, true, 1, true, t2 + tick * i);
+            if s.dismiss_done {
+                assert_eq!(s.dismiss_p, 1.0);
+                dismiss_seen = true;
+                break;
+            }
+        }
+        assert!(dismiss_seen);
+        let mut closed_seen = false;
+        for i in 25..50 {
+            let s = st2.step(2, false, false, true, false, 1.0, false, 1, true, t2 + tick * i);
+            if s.closed {
+                closed_seen = true;
+                assert_eq!(s.open_p, 0.0);
+                break;
+            }
+        }
+        assert!(closed_seen);
+    }
+
+    #[test]
+    fn switcher_reopen_after_stop_mid_launch_resets_to_newest_with_enter_curve() {
+        let mut st = SwitcherTransition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // Open epoch 1 at focus 4, scroll to oldest card 0, and enter Launching.
+        st.step(1, true, false, true, false, 4.0, false, 0, false, now);
+        st.step(1, true, false, true, false, 0.0, false, 0, false, now + tick);
+        let launching = st.step(1, true, false, true, true, 0.0, false, 0, true, now + tick * 2);
+        assert_eq!(launching.scroll_pos, 0.0);
+
+        // Simulate Android MainEvent::Stop closing switcher without an AfterRendering closed step,
+        // then reopening at epoch 2 with newest card 4 focused.
+        now += Duration::from_secs(3);
+        let reopened = st.step(2, true, false, true, false, 4.0, false, 0, true, now);
+        assert_eq!(reopened.scroll_pos, 4.0, "must start on newest card without whipping from 0");
+        assert_eq!(reopened.open_p, 0.0, "must start enter animation from warmup frame");
+        assert_eq!(reopened.launch_p, 0.0);
+        assert!(reopened.animating);
+
+        let frame1 = st.step(2, true, false, true, false, 4.0, false, 0, true, now + tick);
+        assert_eq!(frame1.scroll_pos, 4.0);
+        assert!(frame1.open_p > 0.0 && frame1.open_p < 0.35);
+    }
+
+    #[test]
+    fn fade_open_and_close_menu_are_frame_paced() {
+        let mut tr = Transition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // Unprimed FadeOpenMenu emits 1 warmup frame before advancing.
+        let s0 = tr.step(Mode::FadeOpenMenu, true, false, true, now);
+        assert_eq!(s0.preparing, Some(true));
+        assert_eq!(s0.progress, None);
+        now += tick;
+        let s1 = tr.step(Mode::FadeOpenMenu, true, false, true, now);
+        assert_eq!(s1.preparing, Some(false));
+        assert!(s1.redraw);
+
+        let mut prev = 0.0;
+        let mut frames = 0;
+        loop {
+            now += tick;
+            let s = tr.step(Mode::FadeOpenMenu, true, false, true, now);
+            let p = s.progress.unwrap();
+            assert!(p >= prev && p <= 1.0);
+            prev = p;
+            frames += 1;
+            if p >= 1.0 {
+                break;
+            }
+        }
+        assert!((10..=13).contains(&frames), "got {frames}");
+
+        tr.step(Mode::Idle, false, true, true, now);
+        let c0 = tr.step(Mode::FadeCloseMenu, true, true, true, now);
+        assert_eq!(c0.preparing, Some(false));
+        let mut prev_c = 1.0;
+        let mut cframes = 0;
+        loop {
+            now += tick;
+            let s = tr.step(Mode::FadeCloseMenu, true, true, true, now);
+            let p = s.progress.unwrap();
+            assert!(p <= prev_c && p >= 0.0);
+            prev_c = p;
+            cframes += 1;
+            if p <= 0.0 {
+                break;
+            }
+        }
+        assert!((9..=12).contains(&cframes), "got {cframes}");
     }
 }

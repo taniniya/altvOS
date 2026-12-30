@@ -23,6 +23,15 @@ pub(super) enum Job {
     Icons(Vec<(usize, GlobalRef)>),
     Cards,
     Neighbor,
+    SwitcherPreview {
+        package: String,
+        width: u32,
+        height: u32,
+    },
+    SwitcherIcon {
+        package: String,
+        entry: GlobalRef,
+    },
 }
 
 pub(super) enum Neighbor {
@@ -34,6 +43,15 @@ pub(super) enum Output {
     Icons(Vec<(usize, Option<(Pixels, [u8; 3])>)>),
     Cards(Option<Vec<Poster>>),
     Neighbor(Neighbor),
+    SwitcherPreview {
+        package: String,
+        width: u32,
+        pixels: Option<Pixels>,
+    },
+    SwitcherIcon {
+        package: String,
+        icon: Option<(Pixels, [u8; 3])>,
+    },
 }
 
 struct Request {
@@ -109,6 +127,22 @@ impl Loader {
                         Job::Cards => {
                             Output::Cards(android.cards(epoch).unwrap_or_else(|_| Some(vec![])))
                         }
+                        Job::SwitcherPreview {
+                            package,
+                            width,
+                            height,
+                        } => {
+                            let pixels = android.load_switcher_preview(&package, width, height);
+                            Output::SwitcherPreview {
+                                package,
+                                width,
+                                pixels,
+                            }
+                        }
+                        Job::SwitcherIcon { package, entry } => Output::SwitcherIcon {
+                            package,
+                            icon: load_icon(&android, &entry).ok().flatten(),
+                        },
                     };
                     if results.send((epoch, output)).is_err()
                         || ui

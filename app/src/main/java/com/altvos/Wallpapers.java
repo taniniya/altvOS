@@ -459,7 +459,7 @@ final class Wallpapers {
 
     // Two-pass separable box blur on the 64x36 thumbnail (<0.1ms) produces silky
     // tvOS-style Gaussian bokeh for both the grid background and frosted Dock glass.
-    private static Bitmap smoothSoft(Bitmap src) {
+    static Bitmap smoothSoft(Bitmap src) {
         int w = src.getWidth(), h = src.getHeight();
         int[] a = new int[w * h];
         int[] b = new int[w * h];
@@ -674,6 +674,7 @@ final class Wallpapers {
                 activeTask = null;
             }
             discard();
+            frameCache.trimBuffer();
         }
     }
 

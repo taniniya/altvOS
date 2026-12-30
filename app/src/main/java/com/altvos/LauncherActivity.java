@@ -66,11 +66,33 @@ public final class LauncherActivity extends NativeActivity {
 
     final UpdateCenter updates = new UpdateCenter(this);
     Wallpapers walls;
+    BrandBackdrops brands;
     public int wallpaperFrame(int current, int w, int h, int art, int soft) {
         return walls.frame(current, w, h, art, soft);
     }
     public int wallpaperChanged() {
-        return walls.changed.getAndSet(false) ? 2 : walls.needsFrame() ? 1 : 0;
+        int wall = walls.changed.getAndSet(false) ? 2 : walls.needsFrame() ? 1 : 0;
+        if (brands != null && brands.changed.getAndSet(false)) return Math.max(wall, 1);
+        return wall;
+    }
+    // Single JNI call for the 5 s launcher tick (replaces 4 separate calls).
+    // Bit 0: wall==1, Bit 1: wall==2, Bit 2: photoChanged, Bit 3: switcherOpen, Bit 4: renameActive.
+    public int pollTickStatus() {
+        int bits = 0;
+        int wall = wallpaperChanged();
+        if (wall == 1) bits |= 1;
+        else if (wall == 2) bits |= 2;
+        if (profile != null && profile.changed()) bits |= 4;
+        String req = pendingSwitcherRequest;
+        if (req != null && !req.isEmpty()) bits |= 8;
+        if (renameOpen || renamePending) bits |= 16;
+        return bits;
+    }
+    public boolean hasBrandBackdrop(String pkg) {
+        return brands != null && brands.hasBackdrop(pkg);
+    }
+    public int brandFrame(String pkg, int current, int w, int h, int art, int soft) {
+        return brands == null ? 0 : brands.frame(pkg, current, w, h, art, soft);
     }
     private DeviceSettings deviceSettings;
 
@@ -241,7 +263,9 @@ public final class LauncherActivity extends NativeActivity {
         collectApps(manager, Intent.CATEGORY_LEANBACK_LAUNCHER, apps);
         collectApps(manager, Intent.CATEGORY_LAUNCHER, apps);
         apps.put("com.altvos.settings", new AppEntry());
-        return apps.values().toArray(new AppEntry[0]);
+        AppEntry[] list = apps.values().toArray(new AppEntry[0]);
+        if (brands != null) brands.syncInstalled(list);
+        return list;
     }
 
     private void collectApps(PackageManager manager, String category, Map<String, AppEntry> apps) {
@@ -489,6 +513,21 @@ public final class LauncherActivity extends NativeActivity {
     }
 
     public boolean openApp(String packageName, String activityName, String category) {
+        return openAppInternal(packageName, activityName, category, false);
+    }
+
+    public boolean openAppFromSwitcher(String packageName, String activityName, String category) {
+        return openAppInternal(packageName, activityName, category, true);
+    }
+
+    private boolean openAppInternal(
+            String packageName,
+            String activityName,
+            String category,
+            boolean fromSwitcher) {
+        mainHandler.removeCallbacks(markHomeActiveTask);
+        if (brands != null) brands.cacheForReturn(packageName);
+        AppSwitcherStore.recordLaunch(this, packageName, fromSwitcher);
         Intent intent = new Intent(Intent.ACTION_MAIN)
                 .setClassName(packageName, activityName)
                 .addCategory(category)
@@ -531,6 +570,7 @@ public final class LauncherActivity extends NativeActivity {
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
         Language.load(getPreferences(MODE_PRIVATE).getString("language", Language.AUTO), java.util.Locale.getDefault());
         walls = new Wallpapers(this);
+        brands = new BrandBackdrops(this);
         profile = new ProfilePhoto(this);
         setup = new SetupAssistant(this);
         firstCatalogue = new java.util.concurrent.FutureTask<>(this::queryApps);
@@ -541,6 +581,125 @@ public final class LauncherActivity extends NativeActivity {
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_DREAMING_STARTED);
         registerReceiver(sleepReceiver, filter);
+        AppSwitcherStore.refreshUsageStatsAsync(this, true);
+        handleSwitcherIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleSwitcherIntent(intent);
+    }
+
+    private final android.os.Handler mainHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private volatile boolean activityResumed = false;
+    private volatile String pendingSwitcherRequest = "";
+    private volatile boolean switcherActive = false;
+    private long lastSwitcherRequestUptimeMs = 0L;
+    private final Runnable markHomeActiveTask = () -> {
+        if (!switcherActive && hasWindowFocus()
+                && (pendingSwitcherRequest == null || pendingSwitcherRequest.isEmpty())) {
+            PowerMenuService.noteHomeInteraction();
+            AppSwitcherStore.recordHomeActive(this);
+        }
+    };
+
+    public void setSwitcherActive(boolean active) {
+        switcherActive = active;
+        if (active) {
+            mainHandler.removeCallbacks(markHomeActiveTask);
+        }
+    }
+
+    public void noteHomeActive() {
+        PowerMenuService.noteHomeInteraction();
+        AppSwitcherStore.recordHomeActive(this);
+    }
+
+    boolean requestOpenSwitcher(String trigger, String fromPackage) {
+        mainHandler.removeCallbacks(markHomeActiveTask);
+        String safeTrigger = (trigger == null || trigger.isEmpty()) ? "intent" : trigger;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (AppSwitcherPolicy.shouldIgnoreDuplicateSwitcherRequest(
+                safeTrigger, switcherActive, lastSwitcherRequestUptimeMs, now)) {
+            return false;
+        }
+        lastSwitcherRequestUptimeMs = now;
+        String safeFrom = fromPackage == null ? "" : fromPackage;
+        pendingSwitcherRequest = safeTrigger + "\t" + safeFrom;
+        return true;
+    }
+
+    public String takeSwitcherOpen() {
+        String req = pendingSwitcherRequest;
+        if (req == null || req.isEmpty()) return "";
+        pendingSwitcherRequest = "";
+        return req;
+    }
+
+    public String[] switcherRecentPackages() {
+        java.util.List<String> list = AppSwitcherStore.queryRecentEntries(this, 16);
+        return list.toArray(new String[0]);
+    }
+
+    public int switcherPreviewRevision() {
+        return AppSwitcherStore.previewRevision();
+    }
+
+    public String switcherLastUpdatedPreview() {
+        return AppSwitcherStore.lastUpdatedPreviewPackage();
+    }
+
+    public int loadSwitcherPreview(String pkg, int width, int height, java.nio.ByteBuffer out) {
+        return AppSwitcherStore.copyPreviewRgb565(this, brands, pkg, width, height, out);
+    }
+
+    public void saveHomeSnapshot(int width, int height, byte[] rgb565) {
+        AppSwitcherStore.saveHomeSnapshotRgb565(this, width, height, rgb565);
+    }
+
+    public void dismissSwitcherApp(String pkg) {
+        AppSwitcherStore.dismiss(this, pkg);
+    }
+
+    private void handleSwitcherIntent(Intent intent) {
+        if (intent == null || !AppSwitcherPolicy.ACTION_OPEN_APP_SWITCHER.equals(intent.getAction())) {
+            return;
+        }
+        String trigger = intent.getStringExtra(AppSwitcherPolicy.EXTRA_TRIGGER);
+        boolean hasFromExtra = intent.hasExtra(AppSwitcherPolicy.EXTRA_FROM_PACKAGE);
+        String explicitFrom = intent.getStringExtra(AppSwitcherPolicy.EXTRA_FROM_PACKAGE);
+        boolean usageGranted = AppSwitcherStore.hasUsageAccess(this);
+        java.util.List<String> recent = AppSwitcherStore.queryRecentEntries(this, 10);
+        String fromPackage = AppSwitcherPolicy.resolveIntentFromPackage(
+                getPackageName(),
+                hasFromExtra,
+                explicitFrom,
+                activityResumed,
+                recent,
+                PowerMenuService.lastForegroundApp());
+        boolean queued = requestOpenSwitcher(trigger, fromPackage);
+        if (queued && fromPackage.isEmpty()) {
+            AppSwitcherStore.recordHomeActive(this);
+            recent = AppSwitcherStore.queryRecentEntries(this, 10);
+        }
+        StringBuilder cached = new StringBuilder();
+        for (int i = 0; i < recent.size(); i++) {
+            String entry = recent.get(i);
+            boolean isHome = AppSwitcherPolicy.HOME_KEY.equals(entry);
+            java.io.File preview = AppSwitcherStore.previewFile(
+                    this, isHome ? AppSwitcherPolicy.HOME_TOKEN : entry);
+            if (i > 0) cached.append(',');
+            cached.append(isHome ? "HOME" : entry)
+                    .append(preview != null && preview.isFile() ? "[img]" : "[none]");
+        }
+        android.util.Log.i(AppSwitcherStore.TAG, "LauncherActivity switcher_open trigger="
+                + (trigger == null ? "intent" : trigger)
+                + " from=" + fromPackage
+                + " queued=" + queued
+                + " usageAccess=" + usageGranted
+                + " recent=" + cached);
     }
 
     public boolean takeEntrance() {
@@ -743,18 +902,52 @@ public final class LauncherActivity extends NativeActivity {
         } catch (Exception unavailable) { return false; }
     }
 
+    private volatile boolean enterAnimationComplete = false;
+    private volatile boolean windowFocused = false;
+
+    public int returnRevealState() {
+        return (windowFocused ? 1 : 0) | (enterAnimationComplete ? 2 : 0);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        windowFocused = hasFocus;
+    }
+
+    @Override public void onEnterAnimationComplete() {
+        super.onEnterAnimationComplete();
+        enterAnimationComplete = true;
+    }
+
     private final Preview preview = new Preview(this);
     public int previewFrame(int id, String path, boolean sound, boolean hold, float[] transform) {
         return preview.frame(id,path,sound,hold,transform);
     }
     public void stopPreview() { preview.stop(); }
-    @Override protected void onPause() { if (micTest != null) micTest.close(); walls.pause(true); updates.pause(); preview.pause(true); super.onPause(); }
+    @Override protected void onPause() {
+        if (micTest != null) micTest.close();
+        activityResumed = false;
+        mainHandler.removeCallbacks(markHomeActiveTask);
+        enterAnimationComplete = false;
+        windowFocused = false;
+        walls.pause(true); brands.pause(true); updates.pause(); preview.pause(true);
+        super.onPause();
+    }
     @Override protected void onResume() {
+        enterAnimationComplete = false;
+        windowFocused = hasWindowFocus();
         walls.pause(false);
+        brands.pause(false);
         Language.refresh(java.util.Locale.getDefault());
         super.onResume();
+        activityResumed = true;
         preview.pause(false);
         profile.resume();
+        AppSwitcherStore.refreshUsageStatsAsync(this, false);
+        mainHandler.removeCallbacks(markHomeActiveTask);
+        if (!switcherActive && (pendingSwitcherRequest == null || pendingSwitcherRequest.isEmpty())) {
+            mainHandler.postDelayed(markHomeActiveTask, 520L);
+        }
         if (setup.state == SetupFlow.CLOSED) updates.resume();
     }
 
@@ -771,6 +964,7 @@ public final class LauncherActivity extends NativeActivity {
     @Override protected void onDestroy() {
         profile.close();
         walls.close();
+        brands.close();
         updates.destroy();
         preview.destroy();
         if (speaker != null) speaker.stop();

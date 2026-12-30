@@ -1,135 +1,55 @@
 mod damage;
 mod es2;
 mod optics;
+mod shared;
 use super::{Android, Launcher};
-use jni::objects::JValue;
-use slint::Model;
-use std::sync::Arc;
-const EXTERNAL: u32 = 0x8D65;
-const EXTERNAL_BINDING: u32 = 0x8D67;
-
-fn stop_movie(android: &Android) {
-    let _ = android.call(|env, a| env.call_method(a, "stopPreview", "()V", &[])?.v());
-}
-
-fn movie_frame(
-    android: &Android,
-    ui: &Launcher,
-    texture: glow::Texture,
-    matrix: &mut [f32; 16],
-) -> bool {
-    let status = android
-        .call(|env, a| {
-            let url = env.new_string(ui.get_preview_url().as_str())?;
-            let data = env.new_float_array(16)?;
-            let result = env
-                .call_method(
-                    a,
-                    "previewFrame",
-                    "(ILjava/lang/String;ZZ[F)I",
-                    &[
-                        JValue::Int(texture.0.get() as i32),
-                        JValue::Object(&url),
-                        JValue::Bool(ui.get_expanded() as u8),
-                        JValue::Bool(ui.get_paused() as u8),
-                        JValue::Object(&data),
-                    ],
-                )?
-                .i()?;
-            if result == 1 {
-                env.get_float_array_region(&data, 0, matrix)?;
-            }
-            Ok(result)
-        })
-        .unwrap_or(-1);
-    if status == 2 {
-        let rows = ui.get_stories();
-        let start = ui.get_trailer() as usize;
-        if let Some(i) = (1..=rows.row_count())
-            .map(|n| (start + n) % rows.row_count())
-            .find(|i| rows.row_data(*i).is_some_and(|r| !r.video.is_empty()))
-        {
-            ui.set_trailer(i as i32);
-        }
-    } else if status < 0 {
-        stop_movie(android);
-        ui.set_trailer(-1);
-        ui.set_expanded(false);
-        ui.set_paused(false);
-    }
-    status == 1
-}
-
+use crate::transition::{WallMode, WallTransition};
 use glow::{Context, HasContext};
 use optics::Optics;
-use slint::{BorrowedOpenGLTextureBuilder, ComponentHandle, GraphicsAPI, Image, RenderingState};
+use shared::{
+    BackdropMode, DOCK_H as HEIGHT, DOCK_W_ES3 as WIDTH, EXTERNAL, EXTERNAL_BINDING, HOME_SNAP_H,
+    HOME_SNAP_W, POP_BLUR_ES3, POP_CARD_H, POP_CARD_W, PopoverDrawParams, PopoverKey, Scene,
+    ScratchTracker, apply_wall_sample, borrow_rgba, borrow_wall, brand_frame, delete_tex_pair,
+    desired_backdrop, draw_dock_rim, generate_art_mips, is_home_occluded, movie_frame, program_es3,
+    rgb565_texture, spawn_save_home_snapshot, stop_movie, texture, wallpaper_frame,
+};
+use slint::{ComponentHandle, GraphicsAPI, Image, Model, RenderingState};
+use std::sync::Arc;
 
-const WIDTH: i32 = 1536;
-const HEIGHT: i32 = 194;
-
-fn wallpaper_frame(
-    android: &Android,
-    ui: &Launcher,
-    current: i32,
-    w: i32,
-    h: i32,
-    art: glow::Texture,
-    soft: i32,
-) -> i32 {
-    let status = android
-        .call(|env, a| {
-            env.call_method(
-                a,
-                "wallpaperFrame",
-                "(IIIII)I",
-                &[
-                    JValue::Int(current),
-                    JValue::Int(w),
-                    JValue::Int(h),
-                    JValue::Int(art.0.get() as i32),
-                    JValue::Int(soft),
-                ],
-            )?
-            .i()
-        })
-        .unwrap_or(0);
-    ui.set_loading_wall(status < 0);
-    status
-}
-
-// On GLES 2 Skia composites the wallpaper under Slint's controls. Keep the
-// texture in the window context and release CPU pixels immediately after upload.
+// On GLES 2 the shared backdrop shader renders opaque wallpaper/gradient
+// directly into the window framebuffer (with Skia fallback if unavailable).
 struct BasicWall {
+    backdrop: Option<es2::Backdrop>,
     dock: Option<es2::Dock>,
     dock_failed: bool,
     panel: Option<es2::Panel>,
     panel_failed: bool,
     popover: Option<es2::Popover>,
     popover_failed: bool,
+    home_snap: Option<es2::HomeSnap>,
+    home_snap_failed: bool,
+    launch_captured: bool,
     scratch: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
-    phase: (bool, bool, bool, bool, bool, bool),
+    scratch_tracker: ScratchTracker,
     gl: Context,
     texture: Option<glow::Texture>,
-    prev_texture: Option<glow::Texture>,
     soft_texture: Option<glow::Texture>,
+    prev_texture: Option<glow::Texture>,
+    prev_soft_texture: Option<glow::Texture>,
+    pending_texture: Option<glow::Texture>,
+    pending_soft_texture: Option<glow::Texture>,
+    pending_mode: BackdropMode,
+    wall_transition: WallTransition,
+    last_move_id: i32,
+    backdrop_mode: BackdropMode,
+    source_rev: i32,
     revision: i32,
     size: [u32; 2],
 }
 
 impl BasicWall {
     fn begin_frame(&mut self, ui: &Launcher) {
-        let phase = (
-            ui.get_settings_opaque(),
-            ui.get_folder_opaque(),
-            ui.get_launching() || ui.get_closing(),
-            ui.get_opened() > 0.,
-            ui.get_menu_cached(),
-            ui.get_page_progress() < 1.,
-        );
-        if phase != self.phase {
-            self.phase = phase;
-            self.scratch.release_scratch();
-        }
+        self.scratch_tracker.update(ui, &self.scratch);
     }
 
     fn release_popover(&mut self, ui: &Launcher) {
@@ -139,6 +59,46 @@ impl BasicWall {
             ui.set_menu_glass(Image::default());
             popover.release(&self.gl);
         }
+    }
+
+    fn release_home_snap(&mut self, ui: &Launcher) {
+        if let Some(snap) = self.home_snap.take() {
+            ui.set_switcher_home_preview(Image::default());
+            snap.release(&self.gl);
+        }
+    }
+
+    fn capture_home_snap(&mut self, ui: &Launcher, publish_to_ui: bool) {
+        if self.home_snap_failed {
+            return;
+        }
+        if self.home_snap.is_none() {
+            match es2::HomeSnap::new(&self.gl) {
+                Ok(s) => self.home_snap = Some(s),
+                Err(error) => {
+                    eprintln!("ES2 HomeSnap: {error}");
+                    self.home_snap_failed = true;
+                    return;
+                }
+            }
+        }
+        if let Some(snap) = self.home_snap.as_mut()
+            && let Err(error) = snap.capture(&self.gl, ui, publish_to_ui)
+        {
+            eprintln!("ES2 HomeSnap capture: {error}");
+            self.release_home_snap(ui);
+            self.home_snap_failed = true;
+        }
+    }
+
+    fn persist_home_snap(&mut self, android: &Arc<Android>) {
+        if let Some(snap) = self.home_snap.as_mut() {
+            snap.persist(&self.gl, android);
+        }
+    }
+
+    fn has_pending_home_persist(&self) -> bool {
+        self.home_snap.as_ref().is_some_and(|s| s.persist)
     }
 
     fn capture_popover(&mut self, ui: &Launcher) {
@@ -172,7 +132,7 @@ impl BasicWall {
     fn sync_popover(&mut self, ui: &Launcher) {
         if !ui.get_menu_open() && ui.get_menu_progress() <= 0. {
             if let Some(popover) = self.popover.as_mut() {
-                popover.clear(ui);
+                popover.clear(&self.gl, ui);
             }
             return;
         }
@@ -205,6 +165,9 @@ impl BasicWall {
             return;
         }
         if ui.get_opened() == 0. && ui.get_quick() < 0 {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.park(&self.gl, ui);
+            }
             return;
         }
         let result = self
@@ -223,6 +186,13 @@ impl BasicWall {
         }
     }
 
+    fn release_backdrop(&mut self, ui: &Launcher) {
+        if let Some(backdrop) = self.backdrop.take() {
+            ui.set_es2_backdrop_ready(false);
+            backdrop.release(&self.gl);
+        }
+    }
+
     fn release_dock(&mut self, ui: &Launcher) {
         if let Some(dock) = self.dock.take() {
             ui.set_es2_dock(Image::default());
@@ -230,12 +200,12 @@ impl BasicWall {
         }
     }
 
-    fn render_dock(&mut self, ui: &Launcher) {
+    fn render_dock(&mut self, ui: &Launcher, scene: Scene, prewarm: bool) {
         if !ui.get_enable_glass() || !ui.get_active() {
             self.release_dock(ui);
             return;
         }
-        if ui.get_settings_opaque() || ui.get_folder_opaque() {
+        if is_home_occluded(ui) && !prewarm {
             return;
         }
         // A failed driver must not retry compilation every frame.
@@ -247,7 +217,7 @@ impl BasicWall {
             .take()
             .map_or_else(|| es2::Dock::new(&self.gl), Ok)
             .and_then(|mut dock| {
-                let result = dock.render(self, ui);
+                let result = dock.render(self, ui, scene);
                 self.dock = Some(dock);
                 result
             });
@@ -258,83 +228,326 @@ impl BasicWall {
         }
     }
 
+    fn wall_dim(&self, ui: &Launcher) -> f32 {
+        if matches!(self.backdrop_mode, BackdropMode::Wallpaper) {
+            ui.get_wall_dim()
+        } else {
+            0.
+        }
+    }
+
+    fn is_crossfading(&self) -> bool {
+        self.wall_transition.is_active()
+    }
+
+    fn clear_prev(&mut self, ui: &Launcher) {
+        if let Some(texture) = self.prev_texture.take() {
+            ui.set_prev_basic_wall(Image::default());
+            unsafe { self.gl.delete_texture(texture) };
+        }
+        if let Some(soft) = self.prev_soft_texture.take() {
+            ui.set_prev_basic_soft_wall(Image::default());
+            unsafe { self.gl.delete_texture(soft) };
+        }
+        ui.set_prev_brand_wall_active(false);
+    }
+
+    fn clear_pending(&mut self) {
+        if let Some(texture) = self.pending_texture.take() {
+            unsafe { self.gl.delete_texture(texture) };
+        }
+        if let Some(soft) = self.pending_soft_texture.take() {
+            unsafe { self.gl.delete_texture(soft) };
+        }
+        self.pending_mode = BackdropMode::None;
+    }
+
+    fn borrow_image(tex: glow::Texture, size: [u32; 2], is_brand: bool) -> Image {
+        borrow_wall(tex, size, is_brand)
+    }
+
     fn clear(&mut self, ui: &Launcher) {
+        self.clear_prev(ui);
+        self.clear_pending();
+        self.wall_transition.reset();
+        ui.set_wall_crossfade(1.0);
         if let Some(texture) = self.texture.take() {
             ui.set_basic_wall(Image::default());
             unsafe { self.gl.delete_texture(texture) };
         }
-        if let Some(texture) = self.prev_texture.take() {
-            ui.set_basic_wall_prev(Image::default());
-            unsafe { self.gl.delete_texture(texture) };
-        }
-        ui.set_wall_fade(1.);
         if let Some(soft) = self.soft_texture.take() {
             ui.set_basic_soft_wall(Image::default());
             unsafe { self.gl.delete_texture(soft) };
         }
-        self.revision = -1;
+        self.backdrop_mode = BackdropMode::None;
+        self.source_rev = -1;
+        self.revision = 0;
+        ui.set_brand_wall_active(false);
+        ui.set_backdrop_resident(false);
         ui.set_loading_wall(false);
+        ui.set_loading_brand(false);
     }
 
-    fn render(&mut self, ui: &Launcher, android: &Android) {
-        if !ui.get_active() || !ui.get_custom_wall() {
-            self.clear(ui);
+    fn sync_fallback_images(&self, ui: &Launcher) {
+        if self.backdrop.is_some() {
             return;
         }
-        let size = ui.window().size();
-        if size.width == 0 || size.height == 0 {
-            return;
+        let is_brand = matches!(self.backdrop_mode, BackdropMode::Brand(_));
+        ui.set_brand_wall_active(is_brand);
+        if let Some(tex) = self.texture {
+            ui.set_basic_wall(Self::borrow_image(tex, self.size, is_brand));
+        } else {
+            ui.set_basic_wall(Image::default());
         }
-        let width = size.width.min(size.height * 16 / 9).clamp(16, if ui.get_lite_mode() { 1280 } else { 1920 }) / 16 * 16;
-        let target = [width, width * 9 / 16];
-        if !ui.get_check_wall() && self.texture.is_some() && self.size == target {
-            return;
+        if let Some(soft) = self.soft_texture {
+            ui.set_basic_soft_wall(Self::borrow_image(soft, [64, 36], is_brand));
+        } else {
+            ui.set_basic_soft_wall(Image::default());
         }
-        ui.set_check_wall(false);
-        self.size = target;
-        if self.texture.is_none() {
-            self.texture = unsafe { self.gl.create_texture().ok() };
+    }
+
+    fn render(&mut self, ui: &Launcher, android: &Android, prewarm: bool) -> Scene {
+        // Short-circuit completely when an opaque fullscreen overlay covers Home,
+        // except when pre-warming the backdrop silently behind App Switcher.
+        if is_home_occluded(ui) && !prewarm && !ui.get_check_wall() && !self.is_crossfading() {
+            return Scene::current(ui);
         }
-        if self.prev_texture.is_none() {
-            self.prev_texture = unsafe { self.gl.create_texture().ok() };
-        }
-        if self.soft_texture.is_none() {
-            self.soft_texture = unsafe { self.gl.create_texture().ok() };
-        }
-        // Upload into the spare texture so the visible one can crossfade.
-        let Some(tex) = self.prev_texture else { return };
-        let soft_id = self.soft_texture.map_or(0, |t| t.0.get() as i32);
-        let status = wallpaper_frame(
-            android,
-            ui,
-            self.revision,
-            target[0] as i32,
-            target[1] as i32,
-            tex,
-            soft_id,
-        );
-        if status > 0 && status != self.revision {
-            let first = self.revision < 0;
-            self.revision = status;
-            if !first {
-                if let Some(old) = self.texture {
-                    ui.set_basic_wall_prev(unsafe {
-                        i_slint_renderer_skia::borrowed_rgb565(old.0, target.into())
-                    });
+        let desired = desired_backdrop(ui);
+        let desired_none = desired == BackdropMode::None;
+        let move_id = ui.get_shelf_move_id();
+        if desired == BackdropMode::None {
+            self.clear_pending();
+            ui.set_loading_wall(false);
+            ui.set_loading_brand(false);
+            if self.backdrop_mode != BackdropMode::None {
+                let wall_dim = self.wall_dim(ui);
+                self.clear_prev(ui);
+                self.backdrop_mode = BackdropMode::None;
+                self.source_rev = -1;
+                self.last_move_id = move_id;
+                if ui.get_enable_motion()
+                    && ui.get_active()
+                    && ui.get_entrance() >= 1.
+                    && self.texture.is_some()
+                    && self.revision > 0
+                {
+                    self.wall_transition
+                        .start(WallMode::TexToGrad, 0, wall_dim, true);
+                } else {
+                    self.clear(ui);
                 }
-                ui.set_wall_fade(0.);
+            } else if !ui.get_active() {
+                self.clear(ui);
+            } else {
+                self.last_move_id = move_id;
             }
-            ui.set_basic_wall(unsafe {
-                i_slint_renderer_skia::borrowed_rgb565(tex.0, target.into())
-            });
-            std::mem::swap(&mut self.texture, &mut self.prev_texture);
-            if let Some(soft) = self.soft_texture {
-                ui.set_basic_soft_wall(unsafe {
-                    i_slint_renderer_skia::borrowed_rgb565(soft.0, [64, 36].into())
-                });
+        } else {
+            let size = ui.window().size();
+            if size.width > 0 && size.height > 0 {
+                let width = size.width.min(size.height * 16 / 9).clamp(16, if ui.get_lite_mode() { 1280 } else { 1920 }) / 16 * 16;
+                let target = [width, width * 9 / 16];
+                let mode_changed = self.backdrop_mode != desired;
+                let size_changed = self.size != target;
+                if mode_changed || ui.get_check_wall() || self.texture.is_none() || size_changed {
+                    ui.set_check_wall(false);
+                    let preserve = self.texture.is_some()
+                        && self.revision > 0
+                        && ui.get_enable_motion()
+                        && (mode_changed || !size_changed);
+                    let (tex, soft_id, current) = if preserve {
+                        if self.pending_texture.is_none() {
+                            self.pending_texture = unsafe { self.gl.create_texture().ok() };
+                        }
+                        if self.pending_soft_texture.is_none() {
+                            self.pending_soft_texture = unsafe { self.gl.create_texture().ok() };
+                        }
+                        let Some(tex) = self.pending_texture else {
+                            return Scene::current(ui);
+                        };
+                        let soft_id = self.pending_soft_texture.map_or(0, |t| t.0.get() as i32);
+                        let cur = if mode_changed || self.pending_mode != desired {
+                            -1
+                        } else {
+                            self.source_rev
+                        };
+                        (tex, soft_id, cur)
+                    } else {
+                        self.clear_pending();
+                        if self.texture.is_none() {
+                            self.texture = unsafe { self.gl.create_texture().ok() };
+                        }
+                        if self.soft_texture.is_none() {
+                            self.soft_texture = unsafe { self.gl.create_texture().ok() };
+                        }
+                        let Some(tex) = self.texture else {
+                            return Scene::current(ui);
+                        };
+                        let soft_id = self.soft_texture.map_or(0, |t| t.0.get() as i32);
+                        let cur = if mode_changed || size_changed {
+                            -1
+                        } else {
+                            self.source_rev
+                        };
+                        (tex, soft_id, cur)
+                    };
+                    let status = match &desired {
+                        BackdropMode::Brand(pkg) => {
+                            ui.set_loading_wall(false);
+                            brand_frame(
+                                android,
+                                ui,
+                                pkg,
+                                current,
+                                target[0] as i32,
+                                target[1] as i32,
+                                tex,
+                                soft_id,
+                            )
+                        }
+                        BackdropMode::Wallpaper => {
+                            ui.set_loading_brand(false);
+                            wallpaper_frame(
+                                android,
+                                ui,
+                                current,
+                                target[0] as i32,
+                                target[1] as i32,
+                                tex,
+                                soft_id,
+                            )
+                        }
+                        BackdropMode::None => 0,
+                    };
+                    if status > 0 && (mode_changed || size_changed || status != self.source_rev) {
+                        let dir = if mode_changed && move_id != self.last_move_id {
+                            ui.get_shelf_direction().clamp(-1, 1) as i8
+                        } else {
+                            0
+                        };
+                        self.last_move_id = move_id;
+                        let was_empty = self.texture.is_none() || self.revision == 0;
+                        if preserve {
+                            self.clear_prev(ui);
+                            let was_brand = matches!(self.backdrop_mode, BackdropMode::Brand(_));
+                            let prev_wall_dim =
+                                if self.wall_transition.mode() == Some(WallMode::TexToGrad) {
+                                    self.wall_transition.prev_wall_dim()
+                                } else {
+                                    self.wall_dim(ui)
+                                };
+                            self.prev_texture = self.texture.take();
+                            self.prev_soft_texture = self.soft_texture.take();
+                            if self.backdrop.is_none() {
+                                ui.set_prev_brand_wall_active(was_brand);
+                                if let Some(prev) = self.prev_texture {
+                                    ui.set_prev_basic_wall(Self::borrow_image(
+                                        prev, self.size, was_brand,
+                                    ));
+                                }
+                                if let Some(prev_soft) = self.prev_soft_texture {
+                                    ui.set_prev_basic_soft_wall(Self::borrow_image(
+                                        prev_soft,
+                                        [64, 36],
+                                        was_brand,
+                                    ));
+                                }
+                            }
+                            self.texture = self.pending_texture.take();
+                            self.soft_texture = self.pending_soft_texture.take();
+                            self.pending_mode = BackdropMode::None;
+                            self.wall_transition.start(
+                                WallMode::TexToTex,
+                                dir,
+                                prev_wall_dim,
+                                ui.get_enable_motion(),
+                            );
+                        } else if was_empty
+                            && !is_home_occluded(ui)
+                            && !ui.get_closing()
+                            && ui.get_enable_motion()
+                            && ui.get_entrance() >= 1.
+                        {
+                            self.clear_prev(ui);
+                            self.wall_transition
+                                .start(WallMode::GradToTex, dir, 0., true);
+                        } else {
+                            self.clear_prev(ui);
+                            self.wall_transition.reset();
+                        }
+                        self.size = target;
+                        self.backdrop_mode = desired;
+                        self.source_rev = status;
+                        self.revision = self.revision.wrapping_add(1).max(1);
+                        self.sync_fallback_images(ui);
+                        ui.window().request_redraw();
+                    } else if status < 0 && preserve {
+                        self.pending_mode = desired;
+                    } else if status == 0 && matches!(desired, BackdropMode::Brand(_)) {
+                        self.last_move_id = move_id;
+                        if preserve {
+                            self.clear_pending();
+                        } else if !ui.get_custom_wall() {
+                            self.clear(ui);
+                        }
+                    } else if status >= 0 {
+                        self.last_move_id = move_id;
+                    }
+                } else if !mode_changed {
+                    self.last_move_id = move_id;
+                }
             }
-            ui.window().request_redraw();
         }
+
+        let sample = self.wall_transition.sample(std::time::Instant::now());
+        if sample.fade_done {
+            self.clear_prev(ui);
+        }
+        if sample.finished == Some(WallMode::TexToGrad) {
+            if let Some(tex) = self.texture.take() {
+                ui.set_basic_wall(Image::default());
+                unsafe { self.gl.delete_texture(tex) };
+            }
+            if let Some(soft) = self.soft_texture.take() {
+                ui.set_basic_soft_wall(Image::default());
+                unsafe { self.gl.delete_texture(soft) };
+            }
+            self.revision = 0;
+            self.source_rev = -1;
+            ui.set_brand_wall_active(false);
+        }
+
+        let mut scene = Scene::current(ui);
+        apply_wall_sample(
+            &mut scene,
+            sample,
+            self.revision,
+            self.wall_dim(ui),
+            self.prev_texture.is_some(),
+        );
+        if self.backdrop.is_some() {
+            let opaque_overlay = is_home_occluded(ui) && !self.is_crossfading();
+            if !opaque_overlay
+                && let Some(backdrop) = self.backdrop.as_ref()
+                && let Err(error) = backdrop.draw(self, ui, scene)
+            {
+                eprintln!("ES2 Backdrop: {error}");
+                self.release_backdrop(ui);
+                self.scratch =
+                    i_slint_renderer_skia::OpaqueBackground::register_scratch(ui.window());
+                self.sync_fallback_images(ui);
+            }
+        } else {
+            ui.set_wall_crossfade(if sample.mode.is_none() {
+                1.0
+            } else {
+                sample.alpha
+            });
+        }
+        let resident = desired_none || self.revision > 0;
+        if ui.get_backdrop_resident() != resident {
+            ui.set_backdrop_resident(resident);
+        }
+        scene
     }
 }
 
@@ -342,6 +555,7 @@ impl BasicWall {
 pub(super) struct Resume {
     pub es3: std::cell::Cell<bool>,
     pub pending: std::cell::Cell<bool>,
+    pub close_revealed: std::cell::Cell<bool>,
     surface: std::cell::RefCell<Option<Glass>>,
 }
 
@@ -358,27 +572,26 @@ impl Resume {
         if let Some(damage) = &mut surface.damage {
             damage.reset();
         }
+        surface.backdrop_mode = BackdropMode::None;
+        surface.pending_mode = BackdropMode::None;
         surface.wall = 0;
-        if let Some(images) = surface.art.take() {
-            for texture in images {
-                unsafe { surface.gl.delete_texture(texture) };
-            }
-        }
-        if let Some(texture) = surface.wall_prev.take() {
-            unsafe { surface.gl.delete_texture(texture) };
-        }
-        ui.set_basic_wall(Image::default());
-        ui.set_basic_wall_prev(Image::default());
-        ui.set_wall_fade(1.);
+        surface.art_serial = 0;
+        surface.wall_transition.reset();
+        delete_tex_pair(&surface.gl, surface.art.take());
+        delete_tex_pair(&surface.gl, surface.prev_art.take());
+        delete_tex_pair(&surface.gl, surface.pending_art.take());
         if let Some(optics) = &mut surface.optics {
             optics.clear_sheet(&surface.gl, ui);
             optics.drop_poster_tex(&surface.gl);
             optics.invalidate();
         }
         if let Some(popover) = &mut surface.popover {
-            popover.captured = false;
-            popover.last_key = None;
+            popover.clear_targets(&surface.gl, ui);
         }
+        surface.release_home_snap(ui);
+        surface.launch_captured = false;
+        ui.set_backdrop_resident(false);
+        ui.set_switcher_home_capturing(false);
         ui.set_menu_capturing(false);
         ui.set_menu_progress(0.0);
         ui.set_menu_glass(Image::default());
@@ -397,21 +610,61 @@ pub(super) fn install(
     let mut menu_prime_pending = true;
     let mut transition = crate::transition::Transition::default();
     let mut folder_transition = crate::transition::FolderTransition::default();
+    let mut switcher_transition = crate::transition::SwitcherTransition::default();
     let mut menu_transition = crate::transition::MenuTransition::default();
+    let mut gear_transition = WallTransition::default();
+    let mut gear_shown = false;
+    let mut gear_move_id = 0i32;
     let mut basic: Option<BasicWall> = None;
     let result = ui.window().set_rendering_notifier(move |state, api| {
         let Some(ui) = weak.upgrade() else { return };
-        // Apply the menu pose before both the GL pass and the Slint traversal.
+        // Apply the menu and Settings gear poses before both the GL pass and the Slint traversal.
         // Back now paints the first release step immediately, without submitting
         // a duplicate settled frame. Capture still reads the clean grid below.
         if matches!(state, RenderingState::BeforeRendering) {
+            let now = std::time::Instant::now();
+            let want_gear = ui.get_settled_gear();
+            let move_id = ui.get_shelf_move_id();
+            if want_gear != gear_shown {
+                let dir = if move_id != gear_move_id {
+                    gear_move_id = move_id;
+                    ui.get_shelf_direction().clamp(-1, 1) as i8
+                } else {
+                    0
+                };
+                gear_shown = want_gear;
+                let animate = ui.get_enable_motion() && ui.get_active() && ui.get_entrance() >= 1.;
+                if want_gear {
+                    gear_transition.start(WallMode::GradToTex, dir, 0., animate);
+                    if !animate {
+                        ui.set_gear_alpha(1.);
+                        ui.set_gear_slide(0.);
+                    }
+                } else {
+                    gear_transition.start(WallMode::TexToGrad, 0, 0., animate);
+                    if !animate {
+                        ui.set_gear_alpha(0.);
+                        ui.set_gear_slide(0.);
+                    }
+                }
+            } else if move_id != gear_move_id {
+                gear_move_id = move_id;
+            }
+            if gear_transition.is_active() {
+                let sample = gear_transition.sample(now);
+                ui.set_gear_alpha(sample.alpha);
+                ui.set_gear_slide(sample.offset);
+                if sample.active {
+                    ui.window().request_redraw();
+                }
+            }
             let has_menu = ui.get_menu_items().row_count() > 0;
             let mstep = menu_transition.step(
                 ui.get_menu_open(),
                 ui.get_menu_capturing(),
                 has_menu,
                 ui.get_enable_motion(),
-                std::time::Instant::now(),
+                now,
             );
             if let Some(progress) = mstep.progress {
                 ui.set_menu_release(mstep.release);
@@ -430,7 +683,12 @@ pub(super) fn install(
             }
         }
         if matches!(state, RenderingState::AfterRendering) {
-            if resume.pending.get() && !ui.get_closing() {
+            // Run deferred post-Stop refresh once the return animation finishes or
+            // while App Switcher is settled/opaque so Home tiles never flicker on close.
+            let switcher_ready_for_refresh = !ui.get_switcher_home_capturing()
+                && !ui.get_switcher_animating()
+                && !ui.get_switcher_launching();
+            if resume.pending.get() && !ui.get_closing() && switcher_ready_for_refresh {
                 resume.pending.set(false);
                 let weak = ui.as_weak();
                 let state = state_ref.clone();
@@ -495,6 +753,7 @@ pub(super) fn install(
             }
             // Advance transition time strictly after painting each frame so
             // cache uploads, InitWindow or Binder IPC never compress the curve.
+            let menu_fade = ui.get_menu_fade_mode();
             let desired = if ui.get_launching() {
                 if ui.get_settings_title().is_empty() {
                     crate::transition::Mode::OpenApp
@@ -507,20 +766,39 @@ pub(super) fn install(
                 } else {
                     crate::transition::Mode::CloseMenu
                 }
+            } else if menu_fade == 1 {
+                crate::transition::Mode::FadeOpenMenu
+            } else if menu_fade == 2 {
+                crate::transition::Mode::FadeCloseMenu
             } else {
                 crate::transition::Mode::Idle
             };
+            let is_fade_menu = matches!(
+                desired,
+                crate::transition::Mode::FadeOpenMenu | crate::transition::Mode::FadeCloseMenu
+            );
             let step = transition.step(
                 desired,
-                ui.get_captured(),
+                if is_fade_menu { true } else { ui.get_captured() },
                 ui.get_menu_primed(),
+                resume.close_revealed.get(),
                 std::time::Instant::now(),
             );
             if let Some(preparing) = step.preparing {
                 ui.set_preparing_transition(preparing);
             }
             if let Some(progress) = step.progress {
-                ui.set_transition_progress(progress);
+                if is_fade_menu {
+                    ui.set_settings_open(progress);
+                    if (desired == crate::transition::Mode::FadeOpenMenu && progress >= 1.0)
+                        || (desired == crate::transition::Mode::FadeCloseMenu && progress <= 0.0)
+                    {
+                        ui.set_menu_fade_mode(0);
+                        ui.set_preparing_transition(false);
+                    }
+                } else {
+                    ui.set_transition_progress(progress);
+                }
             }
             if step.redraw {
                 ui.window().request_redraw();
@@ -549,6 +827,82 @@ pub(super) fn install(
             if fstep.redraw {
                 ui.window().request_redraw();
             }
+            let has_switcher = ui.get_switcher_cards().row_count() > 0;
+            let sstep = switcher_transition.step(
+                ui.get_switcher_epoch(),
+                ui.get_switcher_open(),
+                ui.get_switcher_home_capturing(),
+                has_switcher,
+                ui.get_switcher_launching(),
+                ui.get_switcher_focused() as f32,
+                ui.get_switcher_dismissing(),
+                ui.get_switcher_bump_seq(),
+                ui.get_enable_motion(),
+                std::time::Instant::now(),
+            );
+            let was_animating = ui.get_switcher_animating();
+            if (ui.get_switcher_open_p() - sstep.open_p).abs() > 1e-5 {
+                ui.set_switcher_open_p(sstep.open_p);
+            }
+            if (ui.get_switcher_launch_p() - sstep.launch_p).abs() > 1e-5 {
+                ui.set_switcher_launch_p(sstep.launch_p);
+            }
+            if (ui.get_switcher_scroll_pos() - sstep.scroll_pos).abs() > 1e-5 {
+                ui.set_switcher_scroll_pos(sstep.scroll_pos);
+            }
+            if (ui.get_switcher_dismiss_p() - sstep.dismiss_p).abs() > 1e-5 {
+                ui.set_switcher_dismiss_p(sstep.dismiss_p);
+            }
+            if (ui.get_switcher_home_bump() - sstep.home_bump).abs() > 1e-5 {
+                ui.set_switcher_home_bump(sstep.home_bump);
+            }
+            if was_animating != sstep.animating {
+                ui.set_switcher_animating(sstep.animating);
+            }
+            if sstep.closed {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_switcher_closed();
+                    }
+                });
+            }
+            if sstep.launch_ready {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_switcher_launch_ready();
+                    }
+                });
+            }
+            if sstep.dismiss_done {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_switcher_dismiss_finished();
+                    }
+                });
+            }
+            if was_animating && !sstep.animating && has_switcher {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_switcher_poll();
+                    }
+                });
+            }
+            if sstep.redraw {
+                ui.window().request_redraw();
+            }
+            let crossfading = basic.as_ref().is_some_and(BasicWall::is_crossfading)
+                || resume
+                    .surface
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(Glass::is_crossfading);
+            if crossfading {
+                ui.window().request_redraw();
+            }
             if ui.get_menu_capturing() {
                 if let Some(wall) = basic.as_mut() {
                     wall.capture_popover(&ui);
@@ -559,6 +913,66 @@ pub(super) fn install(
                     } else {
                         ui.set_menu_capturing(false);
                     }
+                }
+            }
+            // Capture the real live altvOS Home Screen framebuffer for the App Switcher:
+            // 1) Frame 0 when opening App Switcher from Home (live GPU texture, < 0.5 ms),
+            // 2) Frame 0 when launching an app from Home (persisted to _home.jpg once settled).
+            if ui.get_switcher_home_capturing() {
+                if let Some(wall) = basic.as_mut() {
+                    wall.capture_home_snap(&ui, true);
+                } else if let Some(surface) = resume.surface.borrow_mut().as_mut() {
+                    surface.capture_home_snap(&ui, true);
+                }
+                ui.set_switcher_home_capturing(false);
+                ui.window().request_redraw();
+            }
+            let launching_app = ui.get_launching() && ui.get_settings_title().is_empty();
+            if launching_app && ui.get_transition_progress() <= 0.001 && !ui.get_switcher_open() {
+                if let Some(wall) = basic.as_mut() {
+                    if !wall.launch_captured {
+                        wall.launch_captured = true;
+                        wall.capture_home_snap(&ui, false);
+                    }
+                } else if let Some(surface) = resume.surface.borrow_mut().as_mut()
+                    && !surface.launch_captured
+                {
+                    surface.launch_captured = true;
+                    surface.capture_home_snap(&ui, false);
+                }
+            } else if !launching_app {
+                if let Some(wall) = basic.as_mut() {
+                    wall.launch_captured = false;
+                } else if let Some(surface) = resume.surface.borrow_mut().as_mut() {
+                    surface.launch_captured = false;
+                }
+            }
+            // Only persist _home.jpg when leaving altvOS for an external app;
+            // while inside App Switcher the Home card displays the live GPU texture
+            // directly, so glReadPixels never stalls open/scroll animations.
+            let can_persist_home = (launching_app && ui.get_transition_progress() >= 0.96)
+                || (ui.get_switcher_launching() && ui.get_switcher_launch_p() >= 0.97);
+            if can_persist_home {
+                if let Some(wall) = basic.as_mut() {
+                    wall.persist_home_snap(&android);
+                } else if let Some(surface) = resume.surface.borrow_mut().as_mut() {
+                    surface.persist_home_snap(&android);
+                }
+            }
+            if !ui.get_switcher_open()
+                && ui.get_switcher_cards().row_count() == 0
+                && !ui.get_switcher_home_capturing()
+                && !launching_app
+            {
+                if let Some(wall) = basic.as_mut() {
+                    if wall.home_snap.is_some() && !wall.has_pending_home_persist() {
+                        wall.release_home_snap(&ui);
+                    }
+                } else if let Some(surface) = resume.surface.borrow_mut().as_mut()
+                    && surface.home_snap.is_some()
+                    && !surface.home_snap_persist
+                {
+                    surface.release_home_snap(&ui);
                 }
             }
         }
@@ -573,22 +987,65 @@ pub(super) fn install(
                 let gl = unsafe { Context::from_loader_function_cstr(get_proc_address) };
                 resume.es3.set(gl.version().major >= 3);
                 if gl.version().major < 3 {
+                    let backdrop = match es2::Backdrop::new(&gl) {
+                        Ok(b) => Some(b),
+                        Err(error) => {
+                            eprintln!("ES2 Backdrop: {error}");
+                            None
+                        }
+                    };
+                    let has_backdrop = backdrop.is_some();
+                    ui.set_es2_backdrop_ready(has_backdrop);
+                    let scratch = if has_backdrop {
+                        i_slint_renderer_skia::OpaqueBackground::register(ui.window())
+                    } else {
+                        i_slint_renderer_skia::OpaqueBackground::register_scratch(ui.window())
+                    };
+                    let (dock, dock_failed, panel, panel_failed) = if ui.get_enable_glass() {
+                        let (dock, dock_failed) = match es2::Dock::new(&gl) {
+                            Ok(d) => (Some(d), false),
+                            Err(error) => {
+                                eprintln!("ES2 Dock: {error}");
+                                (None, true)
+                            }
+                        };
+                        let (panel, panel_failed) = match es2::Panel::new(&gl) {
+                            Ok(p) => (Some(p), false),
+                            Err(error) => {
+                                eprintln!("ES2 Control Centre: {error}");
+                                (None, true)
+                            }
+                        };
+                        (dock, dock_failed, panel, panel_failed)
+                    } else {
+                        (None, false, None, false)
+                    };
                     basic = Some(BasicWall {
-                        dock: None,
-                        dock_failed: false,
-                        panel: None,
-                        panel_failed: false,
+                        backdrop,
+                        dock,
+                        dock_failed,
+                        panel,
+                        panel_failed,
                         popover: None,
                         popover_failed: false,
-                        scratch: i_slint_renderer_skia::OpaqueBackground::register_scratch(
-                            ui.window(),
-                        ),
-                        phase: (false, false, false, false, false, false),
+                        home_snap: None,
+                        home_snap_failed: false,
+                        launch_captured: false,
+                        scratch,
+                        scratch_tracker: ScratchTracker::default(),
                         gl,
                         texture: None,
-                        prev_texture: None,
                         soft_texture: None,
-                        revision: -1,
+                        prev_texture: None,
+                        prev_soft_texture: None,
+                        pending_texture: None,
+                        pending_soft_texture: None,
+                        pending_mode: BackdropMode::None,
+                        wall_transition: WallTransition::default(),
+                        last_move_id: ui.get_shelf_move_id(),
+                        backdrop_mode: BackdropMode::None,
+                        source_rev: -1,
+                        revision: 0,
                         size: [0; 2],
                     });
                     return;
@@ -597,13 +1054,7 @@ pub(super) fn install(
                     Ok(surface) => {
                         prepare = surface.optics.is_some();
                         // The texture belongs to this window and stays alive until teardown.
-                        let image = unsafe {
-                            BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                                surface.output.0,
-                                [WIDTH as u32, HEIGHT as u32].into(),
-                            )
-                            .build()
-                        };
+                        let image = borrow_rgba(surface.output, [WIDTH as u32, HEIGHT as u32]);
                         if let Some(lenses) = &surface.optics {
                             lenses.install(&ui);
                         }
@@ -615,16 +1066,30 @@ pub(super) fn install(
                 }
             }
             RenderingState::BeforeRendering => {
+                let switcher_prewarm = !ui.get_switcher_home_capturing()
+                    && ui.get_switcher_cards().row_count() > 0
+                    && (!ui.get_switcher_open()
+                        || (!ui.get_switcher_animating() && !ui.get_switcher_launching()));
                 if let Some(wall) = &mut basic {
                     wall.begin_frame(&ui);
                     wall.sync_popover(&ui);
-                    wall.render(&ui, &android);
-                    wall.render_dock(&ui);
+                    let dock_unready = ui.get_enable_glass()
+                        && !wall.dock_failed
+                        && wall.dock.as_ref().is_none_or(|d| !d.is_ready());
+                    let prewarm = switcher_prewarm && (!ui.get_backdrop_resident() || dock_unready);
+                    let occluded = is_home_occluded(&ui)
+                        && !prewarm
+                        && !ui.get_check_wall()
+                        && !wall.is_crossfading();
+                    if !occluded {
+                        let scene = wall.render(&ui, &android, prewarm);
+                        wall.render_dock(&ui, scene, prewarm);
+                    }
                     wall.render_panel(&ui);
                 }
                 if let Some(surface) = glass.as_mut() {
                     surface.sync_popover(&ui);
-                    if let Err(error) = surface.render(&ui, &android) {
+                    if let Err(error) = surface.render(&ui, &android, switcher_prewarm) {
                         eprintln!("Dock rendering: {error}");
                         Optics::detach(&ui);
                         ui.set_menu_capturing(false);
@@ -640,12 +1105,17 @@ pub(super) fn install(
             }
             RenderingState::RenderingTeardown => {
                 if let Some(mut wall) = basic.take() {
+                    wall.release_backdrop(&ui);
                     wall.release_popover(&ui);
+                    wall.release_home_snap(&ui);
                     wall.release_panel(&ui);
                     wall.release_dock(&ui);
                     wall.clear(&ui);
                 }
                 Optics::detach(&ui);
+                ui.set_backdrop_resident(false);
+                ui.set_switcher_home_capturing(false);
+                ui.set_switcher_home_preview(Image::default());
                 ui.set_menu_capturing(false);
                 ui.set_menu_progress(0.0);
                 ui.set_menu_glass(Image::default());
@@ -665,59 +1135,6 @@ pub(super) fn install(
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Scene {
-    frame: u32,
-    wall: i32,
-    wall_dim: f32,
-    light: bool,
-    size: [i32; 2],
-    tint_art: [f32; 4],
-    lower: [f32; 3],
-    entrance: f32,
-    softness: f32,
-    dimming: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-}
-
-impl Scene {
-    fn dim_color(&self) -> [f32; 3] {
-        if self.light {
-            [212. / 255., 215. / 255., 224. / 255.]
-        } else {
-            [16. / 255., 14. / 255., 18. / 255.]
-        }
-    }
-
-    fn current(ui: &Launcher) -> Self {
-        let size = ui.window().size();
-        let tint = ui.get_tint();
-        let lower = ui.get_lower_tint();
-        Self {
-            frame: 0,
-            wall: 0,
-            wall_dim: 0.,
-            light: ui.get_light_theme(),
-            size: [size.width as i32, size.height as i32],
-            lower: [lower.red(), lower.green(), lower.blue()].map(|v| v as f32 / 255.),
-            tint_art: [
-                tint.red() as f32 / 255.,
-                tint.green() as f32 / 255.,
-                tint.blue() as f32 / 255.,
-                0.,
-            ],
-            entrance: ui.get_entrance(),
-            softness: 0.,
-            dimming: ui.get_dimming(),
-            top: ui.get_dock_top(),
-            width: ui.get_dock_width(),
-            height: ui.get_dock_height(),
-        }
-    }
-}
-
 // Full-screen colour field with optional artwork crossfade. Keep the
 // general program as fallback on drivers that reject this specialization.
 struct Gradient {
@@ -731,12 +1148,12 @@ impl Gradient {
     fn new(gl: &Context, artwork: bool) -> Option<Self> {
         let source = include_str!("../../ui/gradient.frag");
         let shader = if artwork {
-            program(
+            program_es3(
                 gl,
                 &source.replacen("#version 300 es", "#version 300 es\n#define ARTWORK", 1),
             )
         } else {
-            program(gl, source)
+            program_es3(gl, source)
         }
         .ok()?;
         unsafe {
@@ -759,17 +1176,17 @@ impl Gradient {
     }
 }
 
-// Full-screen wallpaper animation has no need for the video, poster or
-// refraction branches. The Dock still samples the same live scene.
-struct WallPass {
+struct WallProgram {
     shader: glow::Program,
     mix: glow::UniformLocation,
     dim_color: Option<glow::UniformLocation>,
+    prev_mix: Option<glow::UniformLocation>,
+    wall_offset: Option<glow::UniformLocation>,
 }
 
-impl WallPass {
-    fn new(gl: &Context) -> Option<Self> {
-        let shader = program(gl, include_str!("../../ui/wall.frag")).ok()?;
+impl WallProgram {
+    fn new(gl: &Context, source: &str) -> Option<Self> {
+        let shader = program_es3(gl, source).ok()?;
         unsafe {
             let Some(mix) = gl.get_uniform_location(shader, "layer") else {
                 gl.delete_program(shader);
@@ -777,21 +1194,58 @@ impl WallPass {
             };
             let old = gl.get_parameter_program(glow::CURRENT_PROGRAM);
             gl.use_program(Some(shader));
-            gl.uniform_1_i32(gl.get_uniform_location(shader, "softArtwork").as_ref(), 1);
+            for (name, unit) in [("softArtwork", 1), ("prevArtwork", 4), ("prevSoftArtwork", 5)] {
+                if let Some(loc) = gl.get_uniform_location(shader, name) {
+                    gl.uniform_1_i32(Some(&loc), unit);
+                }
+            }
             gl.use_program(old);
             Some(Self {
                 shader,
                 mix,
                 dim_color: gl.get_uniform_location(shader, "dimColor"),
+                prev_mix: gl.get_uniform_location(shader, "prevMix"),
+                wall_offset: gl.get_uniform_location(shader, "wallOffset"),
             })
         }
     }
 }
 
-const POP_BLUR_W: i32 = 240;
-const POP_BLUR_H: i32 = 135;
-const POP_CARD_W: i32 = 512;
-const POP_CARD_H: i32 = 384;
+// Full-screen wallpaper animation has no need for the video, poster or
+// refraction branches. Specialized Dock-row variants avoid unused samplers.
+struct WallPass {
+    base: WallProgram,
+    slide: Option<WallProgram>,
+    shift: Option<WallProgram>,
+}
+
+impl WallPass {
+    fn new(gl: &Context) -> Option<Self> {
+        let source = include_str!("../../ui/wall.frag");
+        let base = WallProgram::new(gl, source)?;
+        let slide = WallProgram::new(
+            gl,
+            &source.replacen("#version 300 es", "#version 300 es\n#define WALL_SLIDE", 1),
+        );
+        let shift = WallProgram::new(
+            gl,
+            &source.replacen("#version 300 es", "#version 300 es\n#define WALL_SHIFT", 1),
+        );
+        Some(Self { base, slide, shift })
+    }
+
+    fn release(self, gl: &Context) {
+        unsafe {
+            gl.delete_program(self.base.shader);
+            for p in [self.slide, self.shift].into_iter().flatten() {
+                gl.delete_program(p.shader);
+            }
+        }
+    }
+}
+
+const POP_BLUR_W: i32 = POP_BLUR_ES3[0];
+const POP_BLUR_H: i32 = POP_BLUR_ES3[1];
 
 struct PopoverGlass {
     blur_prog: glow::Program,
@@ -801,7 +1255,7 @@ struct PopoverGlass {
     params_loc: glow::UniformLocation,
     targets: Option<PopoverTargets>,
     captured: bool,
-    last_key: Option<([i32; 7], bool)>,
+    last_key: Option<PopoverKey>,
 }
 
 // Keep the full-size targets lazy even when the programs are already linked.
@@ -835,12 +1289,20 @@ impl PopoverTargets {
         }
         result
     }
+
+    fn release(self, gl: &Context) {
+        unsafe {
+            for texture in [self.raw, self.tmp, self.blur, self.card] {
+                gl.delete_texture(texture);
+            }
+        }
+    }
 }
 
 impl PopoverGlass {
     fn new(gl: &Context) -> Result<Self, String> {
-        let blur_prog = program(gl, include_str!("../../ui/menu-blur.frag"))?;
-        let card_prog = program(gl, include_str!("../../ui/popover-glass.frag"))
+        let blur_prog = program_es3(gl, include_str!("../../ui/menu-blur.frag"))?;
+        let card_prog = program_es3(gl, include_str!("../../ui/popover-glass.frag"))
             .inspect_err(|_| unsafe { gl.delete_program(blur_prog) })?;
         let result = (|| unsafe {
             let uniform = |p, name| {
@@ -875,35 +1337,20 @@ impl PopoverGlass {
         result
     }
 
-    fn key(ui: &Launcher) -> ([i32; 7], bool) {
-        let q = |v: f32| (v * 10000.).round() as i32;
-        (
-            [
-                q(ui.get_menu_box_x()),
-                q(ui.get_menu_box_y()),
-                q(ui.get_menu_box_w()),
-                q(ui.get_menu_box_h()),
-                q(ui.get_menu_box_r()),
-                ui.get_menu_glass_w(),
-                ui.get_menu_glass_h(),
-            ],
-            ui.get_light_theme(),
-        )
+    fn clear_targets(&mut self, gl: &Context, ui: &Launcher) {
+        self.captured = false;
+        self.last_key = None;
+        ui.set_menu_glass(Image::default());
+        if let Some(targets) = self.targets.take() {
+            targets.release(gl);
+        }
     }
 
     unsafe fn draw_card(&mut self, gl: &Context, fbo: glow::Framebuffer, ui: &Launcher) {
         let Some(targets) = &self.targets else { return };
-        let size = ui.window().size();
-        let rw = ui.get_menu_box_w();
-        let rh = ui.get_menu_box_h();
-        if rw <= 0. || rh <= 0. || size.width == 0 || size.height == 0 {
+        let Some(p) = PopoverDrawParams::from_ui(ui) else {
             return;
-        }
-        let rx = ui.get_menu_box_x();
-        let ry = ui.get_menu_box_y();
-        let rr = ui.get_menu_box_r();
-        let aspect = (rw * size.width as f32) / (rh * size.height as f32).max(1.);
-        let light = if ui.get_light_theme() { 1. } else { 0. };
+        };
         unsafe {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
             gl.framebuffer_texture_2d(
@@ -915,28 +1362,26 @@ impl PopoverGlass {
             );
             // The capsule often covers only a fraction of the backing texture.
             // Shade at display resolution, keeping the allocation stable.
-            gl.viewport(0, 0, ui.get_menu_glass_w(), ui.get_menu_glass_h());
+            gl.viewport(0, 0, p.glass_w, p.glass_h);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.raw));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.blur));
             gl.use_program(Some(self.card_prog));
-            gl.uniform_4_f32(Some(&self.rect_loc), rx, ry, rw, rh);
-            gl.uniform_4_f32(Some(&self.params_loc), aspect, rr, light, 0.);
+            gl.uniform_4_f32_slice(Some(&self.rect_loc), &p.rect);
+            gl.uniform_4_f32(Some(&self.params_loc), p.aspect, p.radius, p.light, 0.);
             // Linear filtering may sample one texel beyond the clipped edge.
             gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.; 4]);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
-        self.last_key = Some(Self::key(ui));
+        self.last_key = Some(PopoverKey::from_ui(ui));
     }
 
-    fn release(self, gl: &Context) {
+    fn release(mut self, gl: &Context) {
+        if let Some(t) = self.targets.take() {
+            t.release(gl);
+        }
         unsafe {
-            if let Some(t) = self.targets {
-                for texture in [t.raw, t.tmp, t.blur, t.card] {
-                    gl.delete_texture(texture);
-                }
-            }
             gl.delete_program(self.blur_prog);
             gl.delete_program(self.card_prog);
         }
@@ -951,6 +1396,11 @@ struct Glass {
     optics: Option<Optics>,
     popover: Option<PopoverGlass>,
     popover_failed: bool,
+    home_snap: Option<glow::Texture>,
+    home_snap_rgba: bool,
+    home_snap_valid: bool,
+    home_snap_persist: bool,
+    launch_captured: bool,
     damage: Option<damage::FrameDamage>,
     gl: Context,
     background: glow::Program,
@@ -958,6 +1408,8 @@ struct Glass {
     transform: Option<glow::UniformLocation>,
     wall_dim: Option<glow::UniformLocation>,
     dim_color: Option<glow::UniformLocation>,
+    prev_mix: Option<glow::UniformLocation>,
+    wall_offset: Option<glow::UniformLocation>,
     gradient: Option<Gradient>,
     artwork: Option<Gradient>,
     wall_pass: Option<WallPass>,
@@ -967,183 +1419,35 @@ struct Glass {
     lower: glow::UniformLocation,
     entrance: glow::UniformLocation,
     layer: glow::UniformLocation,
+    backdrop_mode: BackdropMode,
+    pending_mode: BackdropMode,
     wall: i32,
+    art_serial: i32,
     art: Option<[glow::Texture; 2]>,
-    wall_prev: Option<glow::Texture>,
+    prev_art: Option<[glow::Texture; 2]>,
+    pending_art: Option<[glow::Texture; 2]>,
+    wall_transition: WallTransition,
+    last_move_id: i32,
     output: glow::Texture,
     framebuffer: glow::Framebuffer,
     last: Option<(Scene, f32)>,
 }
 
-fn program(gl: &Context, fragment: &str) -> Result<glow::Program, String> {
-    // Expand once at program creation. No extra texture, pass or per-frame work.
-    let fragment = fragment.replace(
-        r#"#include "liquid-glass.glsl""#,
-        include_str!("../../ui/liquid-glass.glsl"),
-    );
-    link_program(gl, include_str!("../../ui/glass.vert"), &fragment)
-}
-
-fn link_program(gl: &Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
-    unsafe {
-        let program = gl.create_program()?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, vertex),
-            (glow::FRAGMENT_SHADER, fragment),
-        ] {
-            let shader = gl
-                .create_shader(kind)
-                .inspect_err(|_| gl.delete_program(program))?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let error = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                return Err(error);
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        if gl.version().major < 3 {
-            gl.bind_attrib_location(program, 0, "position");
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let error = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            return Err(error);
-        }
-        Ok(program)
-    }
-}
-
-fn texture(
-    gl: &Context,
-    width: i32,
-    height: i32,
-    data: Option<&[u8]>,
-) -> Result<glow::Texture, String> {
-    rgba_texture(gl, width, height, data, glow::RGBA8)
-}
-
-fn rgba_texture(
-    gl: &Context,
-    width: i32,
-    height: i32,
-    data: Option<&[u8]>,
-    format: u32,
-) -> Result<glow::Texture, String> {
-    unsafe {
-        let texture = gl.create_texture()?;
-        let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        for (key, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
-        }
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            format as i32,
-            width,
-            height,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(data),
-        );
-        gl.bind_texture(glow::TEXTURE_2D, previous);
-        Ok(texture)
-    }
-}
-
-fn rgb565_texture(
-    gl: &Context,
-    width: i32,
-    height: i32,
-    data: Option<&[u8]>,
-) -> Result<glow::Texture, String> {
-    unsafe {
-        let texture = gl.create_texture()?;
-        let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-        let align = gl.get_parameter_i32(glow::UNPACK_ALIGNMENT);
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 2);
-        for (key, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
-        }
-        let internal = if gl.version().major >= 3 {
-            glow::RGB565 as i32
-        } else {
-            glow::RGB as i32
-        };
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            internal,
-            width,
-            height,
-            0,
-            glow::RGB,
-            glow::UNSIGNED_SHORT_5_6_5,
-            glow::PixelUnpackData::Slice(data),
-        );
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, align);
-        gl.bind_texture(glow::TEXTURE_2D, previous);
-        Ok(texture)
-    }
-}
-
-fn upload(gl: &Context, image: Image) -> Result<glow::Texture, String> {
-    if let Some(result) = i_slint_renderer_skia::with_raster_rgb565(&image, |w, h, rgb565| {
-        rgb565_texture(gl, w, h, Some(rgb565))
-    }) {
-        return result;
-    }
-    if let Some(result) =
-        i_slint_renderer_skia::with_raster_rgba(&image, |w, h, rgba| texture(gl, w, h, Some(rgba)))
-    {
-        return result;
-    }
-    let pixels = image
-        .to_rgba8_premultiplied()
-        .ok_or("Missing backdrop image")?;
-    texture(
-        gl,
-        pixels.width() as i32,
-        pixels.height() as i32,
-        Some(pixels.as_bytes()),
-    )
-}
-
 impl Glass {
     fn new(gl: Context, ui: &Launcher) -> Result<Self, String> {
         unsafe {
-            let src = &include_str!("../../ui/backdrop.frag").replace(
-                r#"#include "glass.frag""#,
-                include_str!("../../ui/glass.frag"),
-            );
+            let src = include_str!("../../ui/backdrop.frag");
             let bg = if gl
                 .supported_extensions()
                 .contains("GL_OES_EGL_image_external_essl3")
             {
-                program(
+                program_es3(
                     &gl,
                     &src.replacen("#version 300 es", "#version 300 es\n#define VIDEO", 1),
                 )
-                .or_else(|_| program(&gl, src))?
+                .or_else(|_| program_es3(&gl, src))?
             } else {
-                program(&gl, src)?
+                program_es3(&gl, src)?
             };
             let cleanup = || gl.delete_program(bg);
             let (Some(panel), Some(crop), Some(scene), Some(lower), Some(entrance), Some(layer)) = (
@@ -1180,6 +1484,8 @@ impl Glass {
             let current = gl.get_parameter_program(glow::CURRENT_PROGRAM);
             gl.use_program(Some(bg));
             gl.uniform_1_i32(gl.get_uniform_location(bg, "softArtwork").as_ref(), 1);
+            gl.uniform_1_i32(gl.get_uniform_location(bg, "prevArtwork").as_ref(), 4);
+            gl.uniform_1_i32(gl.get_uniform_location(bg, "prevSoftArtwork").as_ref(), 5);
             let movie = gl.get_uniform_location(bg, "movie").and_then(|loc| {
                 gl.uniform_1_i32(Some(&loc), 3);
                 gl.create_texture().ok()
@@ -1195,11 +1501,18 @@ impl Glass {
                     .ok(),
                 popover: None,
                 popover_failed: false,
+                home_snap: None,
+                home_snap_rgba: false,
+                home_snap_valid: false,
+                home_snap_persist: false,
+                launch_captured: false,
                 background: bg,
                 playing: gl.get_uniform_location(bg, "playing"),
                 transform: gl.get_uniform_location(bg, "transform"),
                 wall_dim: gl.get_uniform_location(bg, "wallDim"),
                 dim_color: gl.get_uniform_location(bg, "dimColor"),
+                prev_mix: gl.get_uniform_location(bg, "prevMix"),
+                wall_offset: gl.get_uniform_location(bg, "wallOffset"),
                 gradient: Gradient::new(&gl, false),
                 artwork: Gradient::new(&gl, true),
                 wall_pass: WallPass::new(&gl),
@@ -1210,9 +1523,15 @@ impl Glass {
                 lower,
                 entrance,
                 layer,
+                backdrop_mode: BackdropMode::None,
+                pending_mode: BackdropMode::None,
                 wall: 0,
+                art_serial: 0,
                 art: None,
-                wall_prev: None,
+                prev_art: None,
+                pending_art: None,
+                wall_transition: WallTransition::default(),
+                last_move_id: ui.get_shelf_move_id(),
                 parked: false,
                 output,
                 framebuffer,
@@ -1266,15 +1585,31 @@ impl Glass {
         }
     }
 
-    fn render(&mut self, ui: &Launcher, android: &Android) -> Result<(), String> {
+    fn is_crossfading(&self) -> bool {
+        self.wall_transition.is_active()
+    }
+
+    fn render(
+        &mut self,
+        ui: &Launcher,
+        android: &Android,
+        switcher_prewarm: bool,
+    ) -> Result<(), String> {
         self.set_parked(false);
         if let Some(damage) = &mut self.damage {
             damage.begin_frame(ui);
         }
-        // Keep processing wallpaper uploads and video shutdown even under opaque overlays.
-        if (ui.get_settings_opaque() || ui.get_folder_opaque())
+        let occluded = is_home_occluded(ui);
+        let needs_prewarm =
+            switcher_prewarm && (!ui.get_backdrop_resident() || self.last.is_none());
+        // Keep processing wallpaper uploads and video shutdown even under opaque overlays,
+        // and silently pre-warm the wallpaper + Dock/Clock FBOs behind App Switcher so
+        // returning Home never flashes an unloaded gradient.
+        if occluded
+            && !needs_prewarm
             && !ui.get_check_wall()
             && !self.streaming
+            && !self.is_crossfading()
         {
             if let Some(damage) = &mut self.damage {
                 damage.reset();
@@ -1287,95 +1622,208 @@ impl Glass {
             return Ok(());
         }
         let gl = &self.gl;
-        let custom = ui.get_custom_wall() && ui.get_active();
-        if (self.wall != 0) != custom || (!custom && scene.tint_art[3] == 0.) {
-            if let Some(images) = self.art.take() {
-                for image in images {
-                    unsafe { gl.delete_texture(image) }
+        let desired = desired_backdrop(ui);
+        let desired_none = desired == BackdropMode::None;
+        let move_id = ui.get_shelf_move_id();
+        if desired == BackdropMode::None {
+            delete_tex_pair(gl, self.pending_art.take());
+            self.pending_mode = BackdropMode::None;
+            ui.set_loading_wall(false);
+            ui.set_loading_brand(false);
+            if self.backdrop_mode != BackdropMode::None {
+                let wall_dim = if matches!(self.backdrop_mode, BackdropMode::Wallpaper) {
+                    ui.get_wall_dim()
+                } else {
+                    0.
+                };
+                delete_tex_pair(gl, self.prev_art.take());
+                self.backdrop_mode = BackdropMode::None;
+                self.wall = 0;
+                self.last_move_id = move_id;
+                if ui.get_enable_motion()
+                    && ui.get_active()
+                    && ui.get_entrance() >= 1.
+                    && self.art.is_some()
+                    && self.art_serial > 0
+                {
+                    self.wall_transition
+                        .start(WallMode::TexToGrad, 0, wall_dim, true);
+                } else {
+                    delete_tex_pair(gl, self.art.take());
+                    self.art_serial = 0;
+                    self.wall_transition.reset();
                 }
+            } else if !ui.get_active() {
+                delete_tex_pair(gl, self.prev_art.take());
+                delete_tex_pair(gl, self.art.take());
+                self.art_serial = 0;
+                self.wall_transition.reset();
+            } else {
+                self.last_move_id = move_id;
             }
-            if let Some(texture) = self.wall_prev.take() {
-                unsafe { gl.delete_texture(texture) }
-            }
-            ui.set_basic_wall(Image::default());
-            ui.set_basic_wall_prev(Image::default());
-            ui.set_wall_fade(1.);
-            self.wall = 0;
-        }
-        if custom {
-            if self.art.is_none() {
-                let art = texture(gl, 1, 1, None)?;
-                let soft =
-                    texture(gl, 1, 1, None).inspect_err(|_| unsafe { gl.delete_texture(art) })?;
-                self.art = Some([art, soft]);
-                self.wall = -1;
-            }
-            if ui.get_check_wall() || self.last.is_none_or(|(last, _)| last.size != scene.size) {
+        } else {
+            let mode_changed = self.backdrop_mode != desired;
+            let size_changed = self.last.is_none_or(|(last, _)| last.size != scene.size);
+            if mode_changed || ui.get_check_wall() || self.art.is_none() || size_changed {
                 ui.set_check_wall(false);
-                let [art, soft] = self.art.unwrap();
-                if self.wall_prev.is_none() {
-                    self.wall_prev = texture(gl, 1, 1, None).ok();
-                }
-                // Upload into the spare texture; Slint overlays prev->new
-                // with a slow crossfade (wall-fade) above the shader.
-                if let Some(spare) = self.wall_prev {
-                    let status = wallpaper_frame(
-                        android,
-                        ui,
-                        self.wall,
-                        w,
-                        h,
-                        spare,
-                        soft.0.get() as i32,
-                    );
-                    if status > 0 && status != self.wall {
-                        let first = self.wall < 0;
+                let preserve = self.art.is_some()
+                    && self.art_serial > 0
+                    && ui.get_enable_motion()
+                    && (mode_changed || !size_changed);
+                if preserve {
+                    if self.pending_art.is_none() {
+                        let art = texture(gl, 1, 1, None)?;
+                        let soft = texture(gl, 1, 1, None)
+                            .inspect_err(|_| unsafe { gl.delete_texture(art) })?;
+                        self.pending_art = Some([art, soft]);
+                    }
+                    let [art, soft] = self.pending_art.unwrap();
+                    let current = if mode_changed || self.pending_mode != desired {
+                        -1
+                    } else {
+                        self.wall
+                    };
+                    let status = match &desired {
+                        BackdropMode::Brand(pkg) => {
+                            ui.set_loading_wall(false);
+                            brand_frame(android, ui, pkg, current, w, h, art, soft.0.get() as i32)
+                        }
+                        BackdropMode::Wallpaper => {
+                            ui.set_loading_brand(false);
+                            wallpaper_frame(android, ui, current, w, h, art, soft.0.get() as i32)
+                        }
+                        BackdropMode::None => 0,
+                    };
+                    if status > 0 && (mode_changed || status != self.wall) {
+                        let dir = if mode_changed && move_id != self.last_move_id {
+                            ui.get_shelf_direction().clamp(-1, 1) as i8
+                        } else {
+                            0
+                        };
+                        self.last_move_id = move_id;
+                        generate_art_mips(gl, art);
+                        delete_tex_pair(gl, self.prev_art.take());
+                        let prev_wall_dim =
+                            if self.wall_transition.mode() == Some(WallMode::TexToGrad) {
+                                self.wall_transition.prev_wall_dim()
+                            } else if matches!(self.backdrop_mode, BackdropMode::Wallpaper) {
+                                ui.get_wall_dim()
+                            } else {
+                                0.
+                            };
+                        self.prev_art = self.art.take();
+                        self.art = self.pending_art.take();
+                        self.backdrop_mode = desired;
+                        self.pending_mode = BackdropMode::None;
                         self.wall = status;
-                        if !first {
-                            ui.set_basic_wall_prev(unsafe {
-                                i_slint_renderer_skia::borrowed_rgb565(
-                                    art.0,
-                                    [w as u32, h as u32].into(),
-                                )
-                            });
-                            ui.set_wall_fade(0.);
+                        self.art_serial = self.art_serial.wrapping_add(1).max(1);
+                        self.wall_transition.start(
+                            WallMode::TexToTex,
+                            dir,
+                            prev_wall_dim,
+                            ui.get_enable_motion(),
+                        );
+                    } else if status < 0 {
+                        self.pending_mode = desired;
+                    } else if status == 0 && matches!(desired, BackdropMode::Brand(_)) {
+                        self.last_move_id = move_id;
+                        delete_tex_pair(gl, self.pending_art.take());
+                        self.pending_mode = BackdropMode::None;
+                    } else if status >= 0 {
+                        self.last_move_id = move_id;
+                    }
+                } else {
+                    delete_tex_pair(gl, self.pending_art.take());
+                    self.pending_mode = BackdropMode::None;
+                    if self.art.is_none() {
+                        let art = texture(gl, 1, 1, None)?;
+                        let soft = texture(gl, 1, 1, None)
+                            .inspect_err(|_| unsafe { gl.delete_texture(art) })?;
+                        self.art = Some([art, soft]);
+                        self.wall = -1;
+                    }
+                    let [art, soft] = self.art.unwrap();
+                    let current = if mode_changed || size_changed {
+                        -1
+                    } else {
+                        self.wall
+                    };
+                    let status = match &desired {
+                        BackdropMode::Brand(pkg) => {
+                            ui.set_loading_wall(false);
+                            brand_frame(android, ui, pkg, current, w, h, art, soft.0.get() as i32)
                         }
-                        ui.set_basic_wall(unsafe {
-                            i_slint_renderer_skia::borrowed_rgb565(
-                                spare.0,
-                                [w as u32, h as u32].into(),
-                            )
-                        });
-                        if let Some(pair) = &mut self.art {
-                            pair[0] = spare;
+                        BackdropMode::Wallpaper => {
+                            ui.set_loading_brand(false);
+                            wallpaper_frame(android, ui, current, w, h, art, soft.0.get() as i32)
                         }
-                        self.wall_prev = Some(art);
-                        // Build 4 hardware mip levels once per wallpaper upload so ES 3
-                        // Dock glass samples clean, ghost-free optical blur via textureLod.
-                        // The new wallpaper now lives in `spare`.
-                        unsafe {
-                            let prev = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-                            gl.bind_texture(glow::TEXTURE_2D, Some(spare));
-                            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 4);
-                            gl.tex_parameter_i32(
-                                glow::TEXTURE_2D,
-                                glow::TEXTURE_MIN_FILTER,
-                                glow::LINEAR_MIPMAP_LINEAR as i32,
-                            );
-                            gl.generate_mipmap(glow::TEXTURE_2D);
-                            gl.bind_texture(glow::TEXTURE_2D, prev);
+                        BackdropMode::None => 0,
+                    };
+                    if status > 0 && (mode_changed || size_changed || status != self.wall) {
+                        let dir = if mode_changed && move_id != self.last_move_id {
+                            ui.get_shelf_direction().clamp(-1, 1) as i8
+                        } else {
+                            0
+                        };
+                        self.last_move_id = move_id;
+                        let was_empty = self.art_serial == 0;
+                        generate_art_mips(gl, art);
+                        delete_tex_pair(gl, self.prev_art.take());
+                        self.backdrop_mode = desired;
+                        self.wall = status;
+                        self.art_serial = self.art_serial.wrapping_add(1).max(1);
+                        if was_empty
+                            && !occluded
+                            && !ui.get_closing()
+                            && ui.get_enable_motion()
+                            && ui.get_entrance() >= 1.
+                        {
+                            self.wall_transition
+                                .start(WallMode::GradToTex, dir, 0., true);
+                        } else {
+                            self.wall_transition.reset();
                         }
-                        ui.window().request_redraw();
+                    } else if status == 0 && matches!(desired, BackdropMode::Brand(_)) {
+                        self.last_move_id = move_id;
+                        delete_tex_pair(gl, self.prev_art.take());
+                        delete_tex_pair(gl, self.art.take());
+                        self.backdrop_mode = BackdropMode::None;
+                        self.wall = 0;
+                        self.art_serial = 0;
+                        self.wall_transition.reset();
+                    } else if status >= 0 {
+                        self.last_move_id = move_id;
                     }
                 }
+            } else if !mode_changed {
+                self.last_move_id = move_id;
             }
-            scene.wall = self.wall;
-            scene.tint_art[3] = if self.wall > 0 { 1. } else { 0. };
-            scene.wall_dim = ui.get_wall_dim();
-            scene.softness = scene.dimming;
-        } else {
-            ui.set_loading_wall(false);
         }
+
+        let sample = self.wall_transition.sample(std::time::Instant::now());
+        if sample.fade_done {
+            delete_tex_pair(gl, self.prev_art.take());
+        }
+        if sample.finished == Some(WallMode::TexToGrad) {
+            delete_tex_pair(gl, self.art.take());
+            self.art_serial = 0;
+        }
+        let resident = desired_none || self.wall > 0;
+        if ui.get_backdrop_resident() != resident {
+            ui.set_backdrop_resident(resident);
+        }
+        let cur_wall_dim = if matches!(self.backdrop_mode, BackdropMode::Wallpaper) {
+            ui.get_wall_dim()
+        } else {
+            0.
+        };
+        apply_wall_sample(
+            &mut scene,
+            sample,
+            self.art_serial,
+            cur_wall_dim,
+            self.prev_art.is_some(),
+        );
         // An opaque wallpaper masks the animated app tint. Keep it out
         // of the dock and lens cache keys until the crossfade starts.
         if scene.tint_art[3] == 1. {
@@ -1422,15 +1870,22 @@ impl Glass {
             }
             // The Dock output must never be its own sampler input.
             let images = self.art.map_or([None; 2], |pair| pair.map(Some));
-            let bindings = [0, 1, 2].map(|i| {
+            let prev_images = self.prev_art.map_or([None; 2], |pair| pair.map(Some));
+            let bindings = [0u32, 1, 2, 4, 5].map(|i| {
                 gl.active_texture(glow::TEXTURE0 + i);
                 let old = (
                     gl.get_parameter_texture(glow::TEXTURE_BINDING_2D),
                     gl.get_parameter_sampler(glow::SAMPLER_BINDING),
                 );
                 gl.bind_sampler(i, None);
-                gl.bind_texture(glow::TEXTURE_2D, images[(i as usize).min(1)]);
-                old
+                let tex = match i {
+                    0 => images[0],
+                    1 | 2 => images[1],
+                    4 => prev_images[0],
+                    _ => prev_images[1],
+                };
+                gl.bind_texture(glow::TEXTURE_2D, tex);
+                (i, old)
             });
             gl.active_texture(glow::TEXTURE0);
             let mask = gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK);
@@ -1458,6 +1913,12 @@ impl Glass {
                 }
             }
             gl.uniform_1_f32(self.wall_dim.as_ref(), scene.wall_dim);
+            gl.uniform_2_f32(self.prev_mix.as_ref(), scene.prev_mix[0], scene.prev_mix[1]);
+            gl.uniform_2_f32(
+                self.wall_offset.as_ref(),
+                scene.wall_offset[0],
+                scene.wall_offset[1],
+            );
             let dim_rgb = scene.dim_color();
             gl.uniform_3_f32_slice(self.dim_color.as_ref(), &dim_rgb);
             gl.uniform_1_f32(Some(&self.entrance), scene.entrance);
@@ -1473,25 +1934,42 @@ impl Glass {
                 gl.use_program(Some(self.background));
                 gl.bind_texture(glow::TEXTURE_2D, images[0]);
             }
+            let dock_scene = scene.quantize_for_dock();
             if scene.width > 0.
                 && scene.height > 0.
                 && scene.top + scene.height > 0.
                 && scene.top < 1.
-                && self.last != Some((scene, focus))
+                && self.last != Some((dock_scene, focus))
             {
-                self.draw_panel(scene, focus);
-                self.last = Some((scene, focus));
+                let rim_only = self.last.is_some_and(|(prev, _)| prev == dock_scene);
+                gl.uniform_2_f32(
+                    self.wall_offset.as_ref(),
+                    dock_scene.wall_offset[0],
+                    dock_scene.wall_offset[1],
+                );
+                self.draw_panel(dock_scene, focus, rim_only);
+                self.last = Some((dock_scene, focus));
+                gl.uniform_2_f32(
+                    self.wall_offset.as_ref(),
+                    scene.wall_offset[0],
+                    scene.wall_offset[1],
+                );
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
                 gl.viewport(0, 0, w, h);
             }
+            if !occluded {
             // The Dock crossfade needs just one artwork sample per screen
             // pixel. Keep video, zoom, softened and dimmed art on the general path.
             let shade = ui.get_backdrop_dim().clamp(0., 1.);
             let soft = ui.get_backdrop_soft().clamp(0., 1.);
             let softness = scene.softness.max(soft);
             let keep = 1. - shade;
-            let plain = scene.tint_art[3] == 0.;
-            let pass = if plain {
+            let crossfading = scene.prev_mix[0] > 0.;
+            let sliding = scene.wall_offset[0] != 0. || scene.wall_offset[1] != 0.;
+            let plain = scene.tint_art[3] == 0. && !crossfading;
+            let pass = if crossfading || sliding {
+                None
+            } else if plain {
                 self.gradient.as_ref()
             } else if softness == 0.
                 && scene.wall_dim == 0.
@@ -1526,19 +2004,42 @@ impl Glass {
                 && pass.is_none()
                 && let Some(wall) = &self.wall_pass
             {
-                gl.use_program(Some(wall.shader));
                 let veil = if scene.light { 0.32 } else { 0.24 };
                 let dim = scene.dimming * veil;
                 let gain = (1. - dim) * (1. - scene.wall_dim) * keep;
+                let prev_gain = (1. - dim) * (1. - scene.prev_mix[1]) * keep;
+                let prog = if softness == 0. && dim == 0. {
+                    if crossfading {
+                        wall.slide.as_ref().unwrap_or(&wall.base)
+                    } else {
+                        wall.shift.as_ref().unwrap_or(&wall.base)
+                    }
+                } else {
+                    &wall.base
+                };
+                gl.use_program(Some(prog.shader));
                 gl.uniform_3_f32(
-                    Some(&wall.mix),
+                    Some(&prog.mix),
                     gain * (1. - softness),
                     gain * softness,
                     dim * keep,
                 );
-                gl.uniform_3_f32_slice(wall.dim_color.as_ref(), &dim_rgb);
+                gl.uniform_3_f32_slice(prog.dim_color.as_ref(), &dim_rgb);
+                gl.uniform_2_f32(prog.prev_mix.as_ref(), scene.prev_mix[0], prev_gain);
+                gl.uniform_2_f32(
+                    prog.wall_offset.as_ref(),
+                    scene.wall_offset[0],
+                    scene.wall_offset[1],
+                );
             } else if (shade > 0. || soft > 0.) && pass.is_none() {
                 gl.uniform_1_f32(self.wall_dim.as_ref(), 1. - (1. - scene.wall_dim) * keep);
+                if crossfading {
+                    gl.uniform_2_f32(
+                        self.prev_mix.as_ref(),
+                        scene.prev_mix[0],
+                        1. - (1. - scene.prev_mix[1]) * keep,
+                    );
+                }
                 gl.uniform_2_f32(Some(&self.layer), softness, scene.dimming);
             }
             let clip = self
@@ -1557,14 +2058,17 @@ impl Glass {
                 gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR]);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
+            } else if let Some(damage) = &mut self.damage {
+                damage.reset();
+            }
             gl.use_program(program);
             gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
-            for (i, (texture, sampler)) in bindings.into_iter().enumerate() {
-                gl.active_texture(glow::TEXTURE0 + i as u32);
+            for (i, (texture, sampler)) in bindings {
+                gl.active_texture(glow::TEXTURE0 + i);
                 gl.bind_texture(glow::TEXTURE_2D, texture);
-                gl.bind_sampler(i as u32, sampler);
+                gl.bind_sampler(i, sampler);
             }
             if self.movie.is_some() {
                 gl.active_texture(glow::TEXTURE3);
@@ -1582,9 +2086,10 @@ impl Glass {
         Ok(())
     }
 
-    fn draw_panel(&self, scene: Scene, focus: f32) {
+    fn draw_panel(&self, scene: Scene, focus: f32, rim_only: bool) {
         let gl = &self.gl;
         let [w, h] = scene.size;
+        let panel_aspect = scene.width * w as f32 / (scene.height * h as f32);
         unsafe {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
             gl.framebuffer_texture_2d(
@@ -1604,13 +2109,17 @@ impl Glass {
             );
             gl.uniform_4_f32(
                 Some(&self.panel),
-                scene.width * w as f32 / (scene.height * h as f32),
+                panel_aspect,
                 focus,
                 scene.dimming,
                 scene.top,
             );
-            gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            if rim_only {
+                draw_dock_rim(gl, WIDTH, HEIGHT, panel_aspect);
+            } else {
+                gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
             gl.uniform_4_f32(Some(&self.crop), 0., 0., 0., 0.);
         }
     }
@@ -1757,13 +2266,7 @@ impl Glass {
                 }
             }
         }
-        let image = unsafe {
-            BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                targets.card.0,
-                [POP_CARD_W as u32, POP_CARD_H as u32].into(),
-            )
-            .build()
-        };
+        let image = borrow_rgba(targets.card, [POP_CARD_W as u32, POP_CARD_H as u32]);
         ui.set_menu_glass(image);
         ui.set_menu_capturing(false);
         ui.window().request_redraw();
@@ -1772,11 +2275,9 @@ impl Glass {
     fn sync_popover(&mut self, ui: &Launcher) {
         if !ui.get_menu_open() && ui.get_menu_progress() <= 0. {
             if let Some(popover) = self.popover.as_mut()
-                && popover.captured
+                && (popover.captured || popover.targets.is_some())
             {
-                popover.captured = false;
-                popover.last_key = None;
-                ui.set_menu_glass(Image::default());
+                popover.clear_targets(&self.gl, ui);
             }
             return;
         }
@@ -1789,7 +2290,7 @@ impl Glass {
         if !popover.captured {
             return;
         }
-        let key = PopoverGlass::key(ui);
+        let key = PopoverKey::from_ui(ui);
         if popover.last_key == Some(key) {
             return;
         }
@@ -1846,6 +2347,163 @@ impl Glass {
         }
     }
 
+    fn capture_home_snap(&mut self, ui: &Launcher, publish_to_ui: bool) {
+        let size = ui.window().size();
+        let [w, h] = [size.width as i32, size.height as i32];
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let gl = &self.gl;
+        let tex = match self.home_snap {
+            Some(t) => t,
+            None => unsafe {
+                let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+                let mut is_rgba = false;
+                let created = match rgb565_texture(gl, HOME_SNAP_W, HOME_SNAP_H, None) {
+                    Ok(t) => {
+                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
+                        gl.framebuffer_texture_2d(
+                            glow::DRAW_FRAMEBUFFER,
+                            glow::COLOR_ATTACHMENT0,
+                            glow::TEXTURE_2D,
+                            Some(t),
+                            0,
+                        );
+                        if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER)
+                            == glow::FRAMEBUFFER_COMPLETE
+                        {
+                            Ok(t)
+                        } else {
+                            gl.delete_texture(t);
+                            is_rgba = true;
+                            texture(gl, HOME_SNAP_W, HOME_SNAP_H, None)
+                        }
+                    }
+                    Err(_) => {
+                        is_rgba = true;
+                        texture(gl, HOME_SNAP_W, HOME_SNAP_H, None)
+                    }
+                };
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+                match created {
+                    Ok(t) => {
+                        self.home_snap = Some(t);
+                        self.home_snap_rgba = is_rgba;
+                        t
+                    }
+                    Err(error) => {
+                        eprintln!("Home snap texture: {error}");
+                        return;
+                    }
+                }
+            },
+        };
+        let ok = unsafe {
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            let mask = gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK);
+            if scissor {
+                gl.disable(glow::SCISSOR_TEST);
+            }
+            gl.color_mask(true, true, true, true);
+            while gl.get_error() != glow::NO_ERROR {}
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(tex),
+                0,
+            );
+            // Flip Y on GPU (0..h -> 0..540) so row 0 is screen top for both
+            // Skia SurfaceOrigin::TopLeft and Android Bitmap glReadPixels.
+            gl.blit_framebuffer(
+                0,
+                h,
+                w,
+                0,
+                0,
+                0,
+                HOME_SNAP_W,
+                HOME_SNAP_H,
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
+            let err = gl.get_error();
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            gl.color_mask(mask[0], mask[1], mask[2], mask[3]);
+            if scissor {
+                gl.enable(glow::SCISSOR_TEST);
+            }
+            err == glow::NO_ERROR
+        };
+        if !ok {
+            self.release_home_snap(ui);
+            return;
+        }
+        self.home_snap_valid = true;
+        self.home_snap_persist = true;
+        if publish_to_ui {
+            ui.set_switcher_home_preview(borrow_wall(
+                tex,
+                [HOME_SNAP_W as u32, HOME_SNAP_H as u32],
+                self.home_snap_rgba,
+            ));
+        }
+    }
+
+    fn persist_home_snap(&mut self, android: &Arc<Android>) {
+        if !self.home_snap_valid || !self.home_snap_persist {
+            return;
+        }
+        let Some(tex) = self.home_snap else {
+            return;
+        };
+        self.home_snap_persist = false;
+        let gl = &self.gl;
+        let mut rgba = vec![0u8; (HOME_SNAP_W * HOME_SNAP_H * 4) as usize];
+        unsafe {
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            let pack = gl.get_parameter_i32(glow::PACK_ALIGNMENT);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(tex),
+                0,
+            );
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            gl.read_pixels(
+                0,
+                0,
+                HOME_SNAP_W,
+                HOME_SNAP_H,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut rgba)),
+            );
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, pack);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+        }
+        spawn_save_home_snapshot(android.clone(), HOME_SNAP_W, HOME_SNAP_H, rgba);
+    }
+
+    fn release_home_snap(&mut self, ui: &Launcher) {
+        if let Some(tex) = self.home_snap.take() {
+            ui.set_switcher_home_preview(Image::default());
+            unsafe { self.gl.delete_texture(tex) };
+        }
+        self.home_snap_rgba = false;
+        self.home_snap_valid = false;
+        self.home_snap_persist = false;
+    }
+
     fn release(self) {
         unsafe {
             self.gl.delete_framebuffer(self.framebuffer);
@@ -1855,17 +2513,18 @@ impl Glass {
             if let Some(popover) = self.popover {
                 popover.release(&self.gl);
             }
+            if let Some(t) = self.home_snap {
+                self.gl.delete_texture(t);
+            }
             if let Some(t) = self.movie {
                 self.gl.delete_texture(t);
             }
             self.gl.delete_texture(self.output);
-            if let Some(images) = self.art {
-                for texture in images {
-                    self.gl.delete_texture(texture);
-                }
-            }
+            delete_tex_pair(&self.gl, self.art);
+            delete_tex_pair(&self.gl, self.prev_art);
+            delete_tex_pair(&self.gl, self.pending_art);
             if let Some(wall) = self.wall_pass {
-                self.gl.delete_program(wall.shader);
+                wall.release(&self.gl);
             }
             for g in self.gradient.into_iter().chain(self.artwork) {
                 self.gl.delete_program(g.shader);

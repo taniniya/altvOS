@@ -1,26 +1,19 @@
-use super::{Launcher, Scene, program, rgb565_texture, texture, upload};
+use super::shared::{
+    self, CLOCK_SIZE, PANEL_BLUR_SIZE, PANEL_CONTROLS_ES3, PANEL_CROP_ES3, PANEL_FIELD_ES3,
+    PanelLayout, Scene,
+};
+use super::Launcher;
 use glow::{Context, HasContext};
-use slint::{BorrowedOpenGLTextureBuilder, Image, Model};
+use slint::Image;
 
 // Clock refraction samples up to LOD 1; lens rim refraction samples up to 0.45.
 const LAST_MIP: i32 = 2;
-const FIELD: [i32; 2] = [280, 320];
-const BLUR: [i32; 2] = [128, 128];
+const FIELD: [i32; 2] = PANEL_FIELD_ES3;
+const BLUR: [i32; 2] = [PANEL_BLUR_SIZE, PANEL_BLUR_SIZE];
 // Main controls and headerless submenus share the exact same 4.6 x 5.8 crop.
-const CONTROLS: [i32; 2] = [552, 696];
-const CROP_OFFSET: i32 = 120;
-const CLOCK: [i32; 2] = [256, 96];
-
-#[derive(Clone, Copy, PartialEq)]
-struct SheetKey {
-    open: bool,
-    quick: bool,
-    count: usize,
-    focus: i32,
-    mask: [f32; 4],
-    clock_width: f32,
-    clock_focus: f32,
-}
+const CONTROLS: [i32; 2] = PANEL_CONTROLS_ES3;
+const CROP_OFFSET: i32 = PANEL_CROP_ES3;
+const CLOCK: [i32; 2] = CLOCK_SIZE;
 
 pub(super) struct Optics {
     lens: glow::Program,
@@ -39,21 +32,25 @@ pub(super) struct Optics {
     clock: glow::Texture,
     poster: Option<Image>,
     poster_tex: Option<(Image, glow::Texture)>,
-    last: Option<(Scene, SheetKey)>,
+    field_full_ready: bool,
+    last: Option<(Scene, PanelLayout, i32, i32)>,
 }
 
 impl Optics {
     pub fn new(gl: &Context, bg: glow::Program) -> Result<Self, String> {
-        let lens = program(gl, include_str!("../../../ui/lenses.frag"))?;
-        let blur_prog = program(gl, include_str!("../../../ui/panel-blur.frag")).inspect_err(|_| {
-            unsafe { gl.delete_program(lens) };
-        })?;
+        let lens = shared::program_es3(gl, include_str!("../../../ui/lenses.frag"))?;
+        let blur_prog =
+            shared::program_es3(gl, include_str!("../../../ui/panel-blur.frag")).inspect_err(
+                |_| unsafe {
+                    gl.delete_program(lens);
+                },
+            )?;
         let mut allocated = Vec::new();
         let mut target = |[w, h]: [i32; 2], rgb565: bool| {
             let t = if rgb565 {
-                rgb565_texture(gl, w, h, None)?
+                shared::rgb565_texture(gl, w, h, None)?
             } else {
-                texture(gl, w, h, None)?
+                shared::texture(gl, w, h, None)?
             };
             allocated.push(t);
             Ok::<_, String>(t)
@@ -88,6 +85,7 @@ impl Optics {
                 clock: target(CLOCK, false)?,
                 poster: None,
                 poster_tex: None,
+                field_full_ready: false,
                 last: None,
             })
         })();
@@ -104,10 +102,7 @@ impl Optics {
     }
 
     fn borrow(t: glow::Texture, [w, h]: [i32; 2]) -> Image {
-        unsafe {
-            BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(t.0, [w as u32, h as u32].into())
-                .build()
-        }
+        shared::borrow_rgba(t, [w as u32, h as u32])
     }
 
     pub fn install(&self, ui: &Launcher) {
@@ -132,6 +127,7 @@ impl Optics {
 
     pub fn invalidate(&mut self) {
         self.poster = None;
+        self.field_full_ready = false;
         self.last = None;
     }
 
@@ -151,7 +147,7 @@ impl Optics {
             return Some(*texture);
         }
         self.drop_poster_tex(gl);
-        let texture = upload(gl, image.clone()).ok()?;
+        let texture = shared::upload_image(gl, image.clone()).ok()?;
         self.poster_tex = Some((image, texture));
         Some(texture)
     }
@@ -173,13 +169,13 @@ impl Optics {
         scene: Scene,
         framebuffer: glow::Framebuffer,
     ) {
-        let open = ui.get_opened() > 0.;
-        let quick = ui.get_quick_open() >= 0.45;
+        let layout = PanelLayout::from_ui(ui);
+        let open = layout.open;
         if !open {
             self.clear_sheet(gl, ui);
         }
         let allocated = if open && self.sheet.is_none() {
-            let Ok(sheet) = texture(gl, CONTROLS[0], CONTROLS[1], None) else {
+            let Ok(sheet) = shared::texture(gl, CONTROLS[0], CONTROLS[1], None) else {
                 ui.set_optics_ready(false);
                 return;
             };
@@ -190,70 +186,64 @@ impl Optics {
         } else {
             false
         };
-        // Match the visibility of the clock in launcher.slint. Retain the
-        // cached field while the grid scrolls or Dock descends back down,
-        // avoiding redundant field + mipmap + clock redraws on every lift frame.
+        // Match the visibility of the clock in launcher.slint. Skip work when the
+        // clock pill has faded out (dock_lift >= 0.42), is occluded, or while the
+        // grid scrolls; keep it live during wallpaper transitions for real-time refraction.
         if !open
-            && (ui.get_expanded()
+            && (shared::is_home_occluded(ui)
+                || ui.get_expanded()
                 || ui.get_focused_row() != 0
+                || ui.get_dock_lift() >= 0.42
                 || (ui.get_dock_lift() > 0. && self.last.is_some()))
         {
             return;
         }
-        let focus = if quick {
-            ui.get_quick_index() - ui.get_quick_start()
+        let wall_moving = scene.prev_mix[0] > 0. || scene.wall_offset != [0., 0.];
+        let fast_clock_only = !open && wall_moving;
+        let clock_scene = if fast_clock_only {
+            scene.quantize_for_clock()
         } else {
-            ui.get_sheet_focus()
-        };
-        let count = if quick {
-            ui.get_quick_count() as usize
-        } else {
-            0
-        };
-        let lenses = ui.get_lenses();
-        let mask = if quick {
-            let bottom = lenses
-                .row_data(count.saturating_sub(1))
-                .map_or(1.85, |r| (r.y + r.h + 0.14).clamp(1.75, 5.65));
-            [1.46, bottom, 1.25, 0.85]
-        } else if focus >= 8 {
-            [1.46, 5.65, 1.25, 0.72]
-        } else {
-            [1.46, 4.66, 1.25, 1.15]
+            scene
         };
         let field_scene = Scene {
             top: 0.,
             width: 0.,
             height: 0.,
-            ..scene
+            ..clock_scene
         };
-        let key = SheetKey {
-            open,
-            quick,
-            count,
-            focus: if open { focus } else { -1 },
-            mask: if open { mask } else { [0.; 4] },
-            clock_width: if open { 0. } else { ui.get_clock_width() },
-            clock_focus: if open { 0. } else { ui.get_clock_focus() },
+        let (clock_wq, clock_fq) = if open {
+            (0, 0)
+        } else {
+            (
+                (ui.get_clock_width() * 1000.).round() as i32,
+                (ui.get_clock_focus() * 1000.).round() as i32,
+            )
         };
         let image = (open && ui.get_has_poster()).then(|| ui.get_overlay_poster());
         if image.is_none() {
             self.drop_poster_tex(gl);
         }
         let changed = self.poster != image;
-        if !allocated && !changed && self.last == Some((field_scene, key)) {
+        let need_full_upgrade = !fast_clock_only && !self.field_full_ready;
+        if !allocated
+            && !changed
+            && !need_full_upgrade
+            && self.last == Some((field_scene, layout, clock_wq, clock_fq))
+        {
             return;
         }
         unsafe {
             self.poster = image;
-            let capture = changed || self.last.is_none_or(|(prev, _)| prev != field_scene);
+            let capture = changed
+                || need_full_upgrade
+                || self.last.is_none_or(|(prev, _, _, _)| prev != field_scene);
             let need_blur = open
                 && (capture
                     || self
                         .last
-                        .is_none_or(|(_, prev)| !prev.open || prev.mask != key.mask));
-            let need_hblur = open && (capture || self.last.is_none_or(|(_, prev)| !prev.open));
-            self.last = Some((field_scene, key));
+                        .is_none_or(|(_, prev, _, _)| !prev.open || prev.mask != layout.mask));
+            let need_hblur = open && (capture || self.last.is_none_or(|(_, prev, _, _)| !prev.open));
+            self.last = Some((field_scene, layout, clock_wq, clock_fq));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(framebuffer));
             let attach = |t| {
                 gl.framebuffer_texture_2d(
@@ -277,16 +267,36 @@ impl Optics {
                 gl.active_texture(glow::TEXTURE0);
                 gl.uniform_4_f32(Some(&self.region), 10.4, 0., 5.6, 6.4);
                 gl.viewport(0, 0, FIELD[0], FIELD[1]);
-                gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                gl.uniform_4_f32(Some(&self.region), 0., 0., 0., 0.);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.field));
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, LAST_MIP);
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D,
-                    glow::TEXTURE_MIN_FILTER,
-                    glow::LINEAR_MIPMAP_LINEAR as i32,
-                );
-                gl.generate_mipmap(glow::TEXTURE_2D);
+                if fast_clock_only {
+                    // Clock pill occupies only y in [0..1.35u] -> top 68 px of the 320 px field.
+                    // Skip mipmap generation mid-transition so Mali-G31 stays locked at 60 FPS,
+                    // then rebuild full field + mipmaps once the transition settles.
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(0, 0, FIELD[0], 68);
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.uniform_4_f32(Some(&self.region), 0., 0., 0., 0.);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.field));
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MIN_FILTER,
+                        glow::LINEAR as i32,
+                    );
+                    self.field_full_ready = false;
+                } else {
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    gl.uniform_4_f32(Some(&self.region), 0., 0., 0., 0.);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.field));
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, LAST_MIP);
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MIN_FILTER,
+                        glow::LINEAR_MIPMAP_LINEAR as i32,
+                    );
+                    gl.generate_mipmap(glow::TEXTURE_2D);
+                    self.field_full_ready = true;
+                }
             }
             if need_hblur {
                 attach(self.blur_tmp);
@@ -305,7 +315,7 @@ impl Optics {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.blur_tmp));
                 gl.use_program(Some(self.blur_prog));
                 gl.uniform_4_f32(Some(&self.step_dir), 0., 1.0 / BLUR[1] as f32, 0., 1.);
-                gl.uniform_4_f32_slice(Some(&self.mask_loc), &mask);
+                gl.uniform_4_f32_slice(Some(&self.mask_loc), &layout.mask);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
 
@@ -334,35 +344,24 @@ impl Optics {
                     clear_color[2],
                     clear_color[3],
                 );
-                let light = lenses
-                    .row_data(focus as usize)
-                    .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
-                    .unwrap_or((3., 0.));
-                for (i, r) in lenses.iter().enumerate() {
-                    if (quick && i >= count) || (!quick && (i < 3 || i == 11 || (i == 12 && focus < 8))) {
-                        continue;
+                let light = layout.light_center(ui);
+                layout.for_each_lens(ui, 120., CROP_OFFSET, |vp, rect, mode, focused| {
+                    // Fork: compact-lenses[11] is the removed AI tile (controls.slint hides i==11);
+                    // upstream for_each_lens has no index, so skip it by rect.
+                    if (rect[0] - 4.24).abs() < 0.001 && (rect[1] - 3.88).abs() < 0.001 {
+                        return;
                     }
-                    gl.viewport(
-                        (r.x * 120.).round() as i32 - CROP_OFFSET,
-                        (r.y * 120.).round() as i32,
-                        (r.w * 120.).round() as i32,
-                        (r.h * 120.).round() as i32,
-                    );
-                    let mode = match i {
-                        _ if quick => 5.,
-                        3 => 2.,
-                        _ => 1.,
-                    };
-                    gl.uniform_4_f32(Some(&self.area), r.x, r.y, r.w, r.h);
+                    gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+                    gl.uniform_4_f32_slice(Some(&self.area), &rect);
                     gl.uniform_4_f32(
                         Some(&self.material),
                         mode,
-                        if focus == i as i32 { 1. } else { 0. },
+                        if focused { 1. } else { 0. },
                         light.0,
                         light.1,
                     );
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                }
+                });
             } else {
                 gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
                 gl.viewport(0, 0, CLOCK[0], CLOCK[1]);

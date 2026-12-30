@@ -4,17 +4,10 @@ const FIELD_FRAG: &str = include_str!("../../../../ui/panel-field-es2.frag");
 const BLUR_FRAG: &str = include_str!("../../../../ui/panel-blur-es2.frag");
 const LENS_FRAG: &str = include_str!("../../../../ui/panel-es2.frag");
 const SCALE: f32 = 100.;
-const FIELD_SIZE: i32 = 256;
-const BLUR_SIZE: i32 = 128;
-const CONTROLS: [i32; 2] = [460, 580];
-const CROP_OFFSET: i32 = 100;
-
-#[derive(Clone, Copy, PartialEq)]
-struct Layout {
-    focus: i32,
-    rows: Option<usize>,
-    mask: [f32; 4],
-}
+const FIELD_SIZE: i32 = PANEL_FIELD_ES2;
+const BLUR_SIZE: i32 = PANEL_BLUR_SIZE;
+const CONTROLS: [i32; 2] = PANEL_CONTROLS_ES2;
+const CROP_OFFSET: i32 = PANEL_CROP_ES2;
 
 pub(in crate::android::glass) struct Panel {
     background: glow::Program,
@@ -25,23 +18,24 @@ pub(in crate::android::glass) struct Panel {
     field: glow::Texture,
     blur_tmp: glow::Texture,
     backdrop: glow::Texture,
+    targets_sized: bool,
     output: Option<(glow::Texture, [i32; 2])>,
     art: glow::Texture,
     step_dir: glow::UniformLocation,
     mask_loc: glow::UniformLocation,
     rect: glow::UniformLocation,
     material: glow::UniformLocation,
-    last: Option<(Scene, Option<Image>, Layout)>,
+    last: Option<(Scene, Option<Image>, PanelLayout)>,
     backdrop_bound: bool,
 }
 
 impl Panel {
     pub(in crate::android::glass) fn new(gl: &Context) -> Result<Self, String> {
         unsafe {
-            let background = link_program(gl, VERTEX, FIELD_FRAG)?;
-            let blur_prog = link_program(gl, VERTEX, BLUR_FRAG)
+            let background = shared::link_program(gl, VERTEX, FIELD_FRAG)?;
+            let blur_prog = shared::link_program(gl, VERTEX, BLUR_FRAG)
                 .inspect_err(|_| gl.delete_program(background))?;
-            let lens = link_program(gl, VERTEX, LENS_FRAG).inspect_err(|_| {
+            let lens = shared::link_program(gl, VERTEX, LENS_FRAG).inspect_err(|_| {
                 gl.delete_program(blur_prog);
                 gl.delete_program(background);
             })?;
@@ -68,7 +62,7 @@ impl Panel {
                 let target = gl.create_framebuffer()?;
                 framebuffer = Some(target);
                 let mut allocate = |w, h, data| {
-                    let tex = rgba_texture(gl, w, h, data, glow::RGBA)?;
+                    let tex = shared::rgba_texture(gl, w, h, data, glow::RGBA)?;
                     textures.push(tex);
                     Ok::<_, String>(tex)
                 };
@@ -78,9 +72,10 @@ impl Panel {
                     lens,
                     triangle,
                     target,
-                    field: allocate(FIELD_SIZE, FIELD_SIZE, None)?,
-                    blur_tmp: allocate(BLUR_SIZE, BLUR_SIZE, None)?,
-                    backdrop: allocate(BLUR_SIZE, BLUR_SIZE, None)?,
+                    field: allocate(1, 1, None)?,
+                    blur_tmp: allocate(1, 1, None)?,
+                    backdrop: allocate(1, 1, None)?,
+                    targets_sized: false,
                     output: None,
                     art: allocate(1, 1, Some(&DUMMY_ART))?,
                     step_dir: loc(blur_prog, "step_dir")?,
@@ -119,6 +114,54 @@ impl Panel {
         }
     }
 
+    /// Release offscreen sheet & shrink scratch targets when Control Center is closed.
+    pub(in crate::android::glass) fn park(&mut self, gl: &Context, ui: &Launcher) {
+        self.clear_sheet(gl, ui);
+        if self.backdrop_bound {
+            ui.set_panel_backdrop(Image::default());
+            self.backdrop_bound = false;
+        }
+        if self.targets_sized {
+            shared::shrink_texture_1x1(gl, self.field);
+            shared::shrink_texture_1x1(gl, self.blur_tmp);
+            shared::shrink_texture_1x1(gl, self.backdrop);
+            self.targets_sized = false;
+            self.last = None;
+        }
+    }
+
+    fn ensure_targets(&mut self, gl: &Context) -> Result<(), String> {
+        if self.targets_sized {
+            return Ok(());
+        }
+        unsafe {
+            let prev = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+            for (tex, sz) in [
+                (self.field, FIELD_SIZE),
+                (self.blur_tmp, BLUR_SIZE),
+                (self.backdrop, BLUR_SIZE),
+            ] {
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA as i32,
+                    sz,
+                    sz,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+            }
+            gl.bind_texture(glow::TEXTURE_2D, prev);
+        }
+        self.targets_sized = true;
+        self.last = None;
+        Ok(())
+    }
+
     pub(in crate::android::glass) fn release(self, gl: &Context) {
         unsafe {
             for t in [self.field, self.blur_tmp, self.backdrop, self.art]
@@ -142,61 +185,35 @@ impl Panel {
     ) -> Result<(), String> {
         let mut scene = Scene::current(ui);
         scene.wall = wall.revision;
-        scene.wall_dim = ui.get_wall_dim();
+        scene.wall_dim = wall.wall_dim(ui);
         let field_scene = Scene {
             top: 0.,
             width: 0.,
             height: 0.,
             ..scene
         };
-        let quick = ui.get_quick_open() >= 0.45;
+        let layout = PanelLayout::from_ui(ui);
         let size = CONTROLS;
-        let focus = if quick {
-            ui.get_quick_index() - ui.get_quick_start()
-        } else {
-            ui.get_sheet_focus()
-        };
-        let rows = quick.then(|| ui.get_quick_count() as usize);
-        let lenses = ui.get_lenses();
-        let mask = if let Some(count) = rows {
-            let bottom = lenses
-                .row_data(count.saturating_sub(1))
-                .map_or(1.85, |r| (r.y + r.h + 0.14).clamp(1.75, 5.65));
-            [1.46, bottom, 1.25, 0.85]
-        } else if focus >= 8 {
-            [1.46, 5.65, 1.25, 0.72]
-        } else {
-            [1.46, 4.66, 1.25, 1.15]
-        };
-        let layout = Layout { focus, rows, mask };
         let poster = ui.get_has_poster().then(|| ui.get_overlay_poster());
         let gl = &wall.gl;
 
+        self.ensure_targets(gl)?;
         if self.output.is_some_and(|(_, prev)| prev != size) {
             self.clear_sheet(gl, ui);
         }
         let allocated = if self.output.is_none() {
-            let sheet = rgba_texture(gl, size[0], size[1], None, glow::RGBA)?;
+            let sheet = shared::rgba_texture(gl, size[0], size[1], None, glow::RGBA)?;
             self.output = Some((sheet, size));
-            ui.set_panel_glass(unsafe {
-                BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                    sheet.0,
-                    [size[0] as u32, size[1] as u32].into(),
-                )
-                .build()
-            });
+            ui.set_panel_glass(shared::borrow_rgba(sheet, [size[0] as u32, size[1] as u32]));
             true
         } else {
             false
         };
         if !self.backdrop_bound {
-            ui.set_panel_backdrop(unsafe {
-                BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                    self.backdrop.0,
-                    [BLUR_SIZE as u32, BLUR_SIZE as u32].into(),
-                )
-                .build()
-            });
+            ui.set_panel_backdrop(shared::borrow_rgba(
+                self.backdrop,
+                [BLUR_SIZE as u32, BLUR_SIZE as u32],
+            ));
             self.backdrop_bound = true;
         }
         if !ui.get_es2_panel_ready() {
@@ -265,11 +282,11 @@ impl Panel {
             let poster = image
                 .and_then(|img| {
                     i_slint_renderer_skia::with_raster_rgb565(img, |w, h, data| {
-                        rgb565_texture(gl, w, h, Some(data))
+                        shared::rgb565_texture(gl, w, h, Some(data))
                     })
                     .or_else(|| {
                         i_slint_renderer_skia::with_raster_rgba(img, |w, h, data| {
-                            rgba_texture(gl, w, h, Some(data), glow::RGBA)
+                            shared::rgba_texture(gl, w, h, Some(data), glow::RGBA)
                         })
                     })
                 })
@@ -346,15 +363,10 @@ impl Panel {
         ui: &Launcher,
         sheet: glow::Texture,
         size: [i32; 2],
-        layout: &Layout,
+        layout: &PanelLayout,
     ) -> Result<(), String> {
         self.attach(gl, sheet)?;
-        let lenses = ui.get_lenses();
-        let light = lenses
-            .row_data(layout.focus as usize)
-            .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
-            .unwrap_or((3., 0.));
-        let offset = CROP_OFFSET;
+        let light = layout.light_center(ui);
         unsafe {
             gl.viewport(0, 0, size[0], size[1]);
             gl.clear_color(0., 0., 0., 0.);
@@ -364,36 +376,18 @@ impl Panel {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.field));
             gl.use_program(Some(self.lens));
-            for (i, r) in lenses.iter().enumerate() {
-                if let Some(count) = layout.rows {
-                    if i >= count {
-                        break;
-                    }
-                } else if i < 3 || (i == 12 && layout.focus < 8) {
-                    continue;
-                }
-                gl.viewport(
-                    (r.x * SCALE).round() as i32 - offset,
-                    (r.y * SCALE).round() as i32,
-                    (r.w * SCALE).round() as i32,
-                    (r.h * SCALE).round() as i32,
-                );
-                let mode = match i {
-                    _ if layout.rows.is_some() => 5.,
-                    1 => 4.,
-                    3 => 2.,
-                    _ => 1.,
-                };
-                gl.uniform_4_f32(Some(&self.rect), r.x, r.y, r.w, r.h);
+            layout.for_each_lens(ui, SCALE, CROP_OFFSET, |vp, rect, mode, focused| {
+                gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+                gl.uniform_4_f32_slice(Some(&self.rect), &rect);
                 gl.uniform_4_f32(
                     Some(&self.material),
                     mode,
-                    if layout.focus == i as i32 { 1. } else { 0. },
+                    if focused { 1. } else { 0. },
                     light.0,
                     light.1,
                 );
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            }
+            });
         }
         Ok(())
     }

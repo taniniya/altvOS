@@ -1,5 +1,6 @@
-use super::{Launcher, Scene};
-use slint::ComponentHandle;
+use super::shared::{Scene, ScratchTracker};
+use super::Launcher;
+use slint::{ComponentHandle, Model};
 use std::ffi::{CStr, c_char, c_void};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,16 @@ const EGL_DRAW: i32 = 0x3059;
 const EGL_BUFFER_AGE_KHR: i32 = 0x313D;
 
 type Base = (Scene, f32, i32, bool);
+type DockBase = (Scene, i32, bool, bool, i32, bool, u64);
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
 
 // A back buffer may still contain tiles from an earlier focus transition.
 // Track the extent of the entire burst, not just the current selected tile.
@@ -79,6 +90,7 @@ impl Bounds {
 enum Layer {
     Panel(Base),
     Grid(Base, Bounds),
+    Dock(DockBase),
     Popover(Base, Bounds),
     Shelf(Base),
 }
@@ -87,7 +99,7 @@ pub(super) struct FrameDamage {
     set_damage: SetDamage,
     background: std::rc::Rc<i_slint_renderer_skia::OpaqueBackground>,
     history: [Option<Layer>; 4],
-    phase: (bool, bool, bool, bool, bool, bool),
+    scratch: ScratchTracker,
     motion: Option<(i32, Bounds, Instant)>,
     resting_since: Option<Instant>,
 }
@@ -111,7 +123,7 @@ impl FrameDamage {
             set_damage: unsafe { get_damage_proc(c"eglSetDamageRegionKHR".as_ptr())? },
             background: i_slint_renderer_skia::OpaqueBackground::register(ui.window()),
             history: [None; 4],
-            phase: (false, false, false, false, false, false),
+            scratch: ScratchTracker::default(),
             motion: None,
             resting_since: None,
         })
@@ -120,18 +132,7 @@ impl FrameDamage {
     pub fn begin_frame(&mut self, ui: &Launcher) {
         self.background
             .retain_layers(ui.get_active() && ui.get_menu_visible());
-        let phase = (
-            ui.get_settings_opaque(),
-            ui.get_folder_opaque(),
-            ui.get_launching() || ui.get_closing(),
-            ui.get_opened() > 0.,
-            ui.get_menu_cached(),
-            ui.get_page_progress() < 1.,
-        );
-        if phase != self.phase {
-            self.phase = phase;
-            self.background.release_scratch();
-        }
+        self.scratch.update(ui, &self.background);
     }
 
     pub fn reset(&mut self) {
@@ -142,22 +143,41 @@ impl FrameDamage {
     }
 
     pub fn update(&mut self, ui: &Launcher, scene: Scene, focus: f32) -> Option<[i32; 4]> {
+        if ui.get_switcher_open() || ui.get_switcher_cards().row_count() > 0 {
+            self.history.fill(None);
+            self.motion = None;
+            self.resting_since = None;
+            return None;
+        }
         let key = (scene, focus, ui.get_grid_revision(), ui.get_enable_glass());
         let [w, h] = scene.size;
         let now = Instant::now();
         let grid = ui.get_grid_base_static()
             && scene.entrance == 1.
             && scene.frame == 0
+            && scene.prev_mix[0] == 0.
+            && scene.wall_offset == [0., 0.]
             && scene.dimming == 1.;
         let panel = ui.get_panel_base_static()
             && scene.entrance == 1.
             && scene.frame == 0
+            && scene.prev_mix[0] == 0.
+            && scene.wall_offset == [0., 0.]
             && scene.tint_art[3] == 1.
             && scene.dimming == 0.
             && scene.softness == 0.;
         let shelf = ui.get_shelf_base_static()
             && scene.entrance == 1.
             && scene.frame == 0
+            && scene.prev_mix[0] == 0.
+            && scene.wall_offset == [0., 0.]
+            && scene.dimming == 0.
+            && scene.softness == 0.;
+        let dock = ui.get_dock_base_static()
+            && scene.entrance == 1.
+            && scene.frame == 0
+            && scene.prev_mix[0] == 0.
+            && scene.wall_offset == [0., 0.]
             && scene.dimming == 0.
             && scene.softness == 0.;
         let layer = if ui.get_menu_visible() {
@@ -175,6 +195,19 @@ impl FrameDamage {
             self.resting_since = None;
             self.motion = None;
             Some(Layer::Shelf(key))
+        } else if dock {
+            self.resting_since = None;
+            self.motion = None;
+            let dock_key = (
+                scene,
+                ui.get_grid_revision(),
+                ui.get_enable_glass(),
+                ui.get_settled_gear(),
+                ui.get_settled_hero(),
+                ui.get_offer_listings(),
+                hash_str(ui.get_clock().as_str()),
+            );
+            Some(Layer::Dock(dock_key))
         } else if grid || panel {
             let since = self.resting_since.get_or_insert(now);
             if grid {
@@ -209,7 +242,7 @@ impl FrameDamage {
         };
         let mut age = 0;
         let queried = layer.is_some()
-            && (grid || shelf || matches!(layer, Some(Layer::Popover(..))) || ui.get_opened() > 0.)
+            && (grid || dock || shelf || matches!(layer, Some(Layer::Popover(..))) || ui.get_opened() > 0.)
             && unsafe {
                 eglQuerySurface(
                     eglGetCurrentDisplay(),
@@ -245,6 +278,11 @@ impl FrameDamage {
                 let u = (w as f32 / 16.).min(h as f32 / 9.);
                 // Clock sits above the shelf clip and shares a few pixels with it.
                 [0, 0, w, ((0.9 + 5.38) * u).ceil() as i32 + 4]
+            }
+            (Layer::Dock(base), Layer::Dock(prev)) if base == prev => {
+                // Only the Dock glass, Dock shadow, zoomed Dock tiles and peeking row 1 move.
+                let top = ((scene.top - scene.height * 0.30) * h as f32).floor() as i32 - 4;
+                [0, top, w, h]
             }
             _ => return None,
         };

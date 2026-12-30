@@ -5,9 +5,10 @@ pub(crate) const COLUMNS: usize = 6;
 
 pub(crate) fn resident(row: usize, count: usize) -> Range<usize> {
     // Match row-scroll in launcher.slint: the focused row stays third once
-    // the grid starts scrolling. In the Dock only preload the next two rows.
+    // the grid starts scrolling. Keeping 4 rows resident at row 0 means
+    // pressing Down into the grid (dock-lift) never decodes or uploads icons mid-animation.
     let first = row.saturating_sub(2);
-    let rows = if row == 0 { 3 } else { 4 };
+    let rows = 4;
     (first * COLUMNS).min(count)..((first + rows) * COLUMNS).min(count)
 }
 
@@ -43,7 +44,7 @@ mod tests {
 
     #[test]
     fn dock_preloads_two_rows_and_grid_stays_bounded() {
-        assert_eq!(resident(0, 10000), 0..18);
+        assert_eq!(resident(0, 10000), 0..24);
         assert_eq!(resident(0, 17), 0..17);
         assert_eq!(resident(1, 10000), 0..24);
         assert_eq!(resident(90, 10000).len(), 24);

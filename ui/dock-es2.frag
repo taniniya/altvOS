@@ -14,24 +14,31 @@ uniform vec3 lower;
 uniform float wallDim;
 uniform vec3 dimColor;
 
-// Fold the unused gradient and entrance paths out of the wallpaper programs.
-#if defined(DOCK_CLEAR) || defined(DOCK_SOFT)
+// Fold the unused gradient, entrance and transition paths out of the static programs.
+#if defined(DOCK_LIFT) || defined(DOCK_SLIDE)
+#define DOCK_SINGLE_TAP
+#endif
+#if defined(DOCK_CLEAR) || defined(DOCK_SOFT) || defined(DOCK_LIFT) || defined(DOCK_SLIDE)
 const float entrance = 1.;
 const vec4 scene = vec4(0., 0., 0., 1.);
 #else
 uniform float entrance;
 uniform vec4 scene;
 #endif
-#ifdef DOCK_CLEAR
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+uniform sampler2D prevArtwork;
+uniform sampler2D prevSoftArtwork;
+uniform vec2 prevMix;
+uniform vec2 wallOffset;
+#endif
+#if defined(DOCK_CLEAR) || defined(DOCK_SLIDE)
 const vec2 layer = vec2(0.);
 #else
 uniform vec2 layer;
 #endif
 
-// GLES 2 borrows the same single-level RGB565 texture as Skia. The shared
-// shader widens its four-tap footprint instead of requiring a mip chain.
+// Use the original RGB565 wallpaper and the existing 64x36 soft texture.
 #define texture texture2D
-#define textureLod(s, coord, lod) texture2D(s, coord)
 #include "glass.frag"
 
 void main() {

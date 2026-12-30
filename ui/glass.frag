@@ -3,8 +3,9 @@
 uniform vec4 crop;
 uniform vec4 panel;
 
-// ES2 can omit the sharp sampler once both blends have reached the soft
-// texture. Keep the actual lift for refraction, tone and moving highlights.
+// Match the ES 2 soft-program switch in Dock::draw.
+const float softLift = .70;
+const float invSoftLift = 1. / softLift;
 #ifdef DOCK_SOFT
 const bool dockSoftOnly = true;
 #else
@@ -20,107 +21,126 @@ vec2 dockCoord(vec2 p) {
     return c;
 }
 
-vec3 dockOpticalClear(vec2 c) {
-    // Uniform, clear Liquid Glass optical smoothing (LOD 1.30, ~2.5px) across the
-    // entire capsule — matches tvOS 26/27 videos with zero frosted-center transition.
-    const float lod = 1.30;
+// Keep the footprint contiguous. Widely spaced copies of the original
+// wallpaper show up as double edges in the narrow gaps between tiles.
+vec3 dockDetail(vec2 c, vec2 refraction, float edge) {
 #if __VERSION__ >= 300
-    const vec2 dx = vec2(0.0006, 0.0011);
+    // Use the existing mip chain. Dispersion vanishes along with refraction.
+    float lod = mix(.60, .20, edge);
+    vec3 detail = textureLod(artwork, c, lod).rgb;
+    if (edge > 0.) {
+        vec2 split = refraction * .014;
+        if (dot(split, split) > 1e-10) {
+            detail.r = textureLod(artwork, c - split, lod).r;
+            detail.b = textureLod(artwork, c + split, lod).b;
+        }
+    }
+    return detail;
 #else
-    // At 1080p the single-level samples straddle 1.46 pixels on each axis.
-    const vec2 dx = vec2(0.00076, 0.00135);
+    // Three overlapping bilinear footprints on the single-level wallpaper.
+    // Interpolate the red and blue rays inside that triangle to avoid extra taps.
+    float radius = mix(.94, .55, edge);
+    vec2 d = vec2(1. / 1920., 1. / 1080.) * radius;
+    vec3 top = texture(artwork, c + vec2(0., d.y)).rgb;
+    vec3 left = texture(artwork, c + vec2(-.866, -.5) * d).rgb;
+    vec3 right = texture(artwork, c + vec2(.866, -.5) * d).rgb;
+    vec3 mean = (top + left + right) * (1. / 3.);
+    // The horizontal span of the triangle is sqrt(3) times its radius.
+    vec2 split = refraction * (vec2(1920. * .57735 * .014, 1080. * .014) / radius);
+    vec2 delta = (top.rb - mean.rb) * split.y + (right.rb - left.rb) * split.x;
+    // Keep a centre sample on mediump GPUs. Reducing the radius alone
+    // can round opposite taps to the same texel on one side of the panel.
+    vec3 detail = mix(texture(artwork, c).rgb, mean, .38);
+    return vec3(detail.r - delta.x, detail.g, detail.b + delta.y);
 #endif
-    return 0.25 * (
-        textureLod(artwork, clamp(c + vec2( dx.x,  dx.y), vec2(0.001), vec2(0.999)), lod).rgb +
-        textureLod(artwork, clamp(c + vec2(-dx.x,  dx.y), vec2(0.001), vec2(0.999)), lod).rgb +
-        textureLod(artwork, clamp(c + vec2( dx.x, -dx.y), vec2(0.001), vec2(0.999)), lod).rgb +
-        textureLod(artwork, clamp(c + vec2(-dx.x, -dx.y), vec2(0.001), vec2(0.999)), lod).rgb
-    );
 }
 
-vec3 dockInterior(vec2 p, float lifted) {
-    vec2 c = dockCoord(p);
+vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight) {
+    vec2 c = dockCoord(p + refraction);
     vec3 rgb;
-    if (scene.a > 0.) {
-        if (dockSoftOnly || lifted >= 0.55) {
-            rgb = texture(softArtwork, c).rgb * (1. - wallDim);
-        } else if (lifted > 0.01) {
-            vec3 clear = textureLod(artwork, c, 1.30).rgb;
-            vec3 soft = texture(softArtwork, c).rgb;
-            rgb = mix(clear, soft, lifted / 0.55) * (1. - wallDim);
-        } else {
-            rgb = dockOpticalClear(c) * (1. - wallDim);
-        }
-        if (scene.a < 1.) {
-            vec3 grad = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*c.x + 0.68*c.y));
-            rgb = mix(grad, rgb, scene.a);
-        }
-    } else {
-        rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*c.x + 0.68*c.y));
-    }
-#ifdef VIDEO
-    if (playing) rgb = texture(movie, (transform*vec4(c.x,1.-c.y,0.,1.)).xy).rgb;
-#endif
-    float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
-    return mix(rgb, dimColor, layer.y * veil);
-}
-
-vec3 dockBevel(vec2 p, vec2 refractVec, float disp, float slope, float lifted) {
-    vec2 cG = dockCoord(p + refractVec);
-    vec3 rgb;
-    if (scene.a > 0.) {
-        if (dockSoftOnly || lifted >= 0.70) {
-            rgb = texture(softArtwork, cG).rgb * (1. - wallDim);
-        } else {
-            // Smooth liquid optical clarity: LOD 1.30 -> 0.85 (no harsh grainy edge,
-            // no matte jump into the center).
-            float bevelLod = mix(1.30, 0.85, smoothstep(0.0, 0.85, slope));
-            vec2 cR = dockCoord(p + refractVec * (1. - disp));
-            vec2 cB = dockCoord(p + refractVec * (1. + disp));
-            vec3 refracted = vec3(
-                textureLod(artwork, cR, bevelLod).r,
-                textureLod(artwork, cG, bevelLod).g,
-                textureLod(artwork, cB, bevelLod).b
-            );
-            if (lifted > 0.01) {
-                vec3 soft = texture(softArtwork, cG).rgb;
-                rgb = mix(refracted, soft, lifted / 0.70) * (1. - wallDim);
-            } else {
-                rgb = refracted * (1. - wallDim);
-            }
-        }
-        if (scene.a < 1.) {
-            vec3 grad = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*cG.x + 0.68*cG.y));
-            rgb = mix(grad, rgb, scene.a);
-        }
-    } else {
-        rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*cG.x + 0.68*cG.y));
-    }
 #ifdef VIDEO
     if (playing) {
-        vec2 cR = dockCoord(p + refractVec * (1. - disp));
-        vec2 cB = dockCoord(p + refractVec * (1. + disp));
-        rgb = vec3(
-            texture(movie, (transform*vec4(cR.x,1.-cR.y,0.,1.)).xy).r,
-            texture(movie, (transform*vec4(cG.x,1.-cG.y,0.,1.)).xy).g,
-            texture(movie, (transform*vec4(cB.x,1.-cB.y,0.,1.)).xy).b
-        );
-    }
+        rgb = texture(movie, (transform*vec4(c.x,1.-c.y,0.,1.)).xy).rgb;
+        if (slope > 0.) {
+            vec2 split = refraction * (.010 * (1. - .5 * lifted));
+            if (dot(split, split) > 1e-10) {
+                vec2 cR = dockCoord(p + refraction - split);
+                vec2 cB = dockCoord(p + refraction + split);
+                rgb.r = texture(movie, (transform*vec4(cR.x,1.-cR.y,0.,1.)).xy).r;
+                rgb.b = texture(movie, (transform*vec4(cB.x,1.-cB.y,0.,1.)).xy).b;
+            }
+        }
+    } else
 #endif
-    float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
+    {
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+        vec2 cCur = wallOffset.x != 0.
+            ? clamp(vec2(1. - abs(1. - abs(c.x - wallOffset.x)), c.y), vec2(0.001), vec2(0.999))
+            : c;
+#else
+        vec2 cCur = c;
+#endif
+        if (scene.a > 0.) {
+            vec3 soft = texture(softArtwork, cCur).rgb;
+            if (dockSoftOnly || lifted >= softLift) {
+                rgb = soft;
+            } else {
+                // Keep the gaps lightly diffused and the refracting lip clear.
+                float edge = smoothstep(0., 1., slope);
+#if __VERSION__ < 300 && defined(DOCK_SINGLE_TAP)
+                rgb = texture(artwork, cCur).rgb;
+#else
+                rgb = dockDetail(cCur, refraction, edge);
+#endif
+                float restBlur = mix(.15, .03, edge);
+                float blur = mix(restBlur, 1., lifted * invSoftLift);
+                rgb = mix(rgb, soft, blur);
+            }
+            rgb *= 1. - wallDim;
+            if (scene.a < 1.) {
+                vec3 grad = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*c.x + 0.68*c.y));
+                rgb = mix(grad, rgb, scene.a);
+            }
+        } else {
+            rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*c.x + 0.68*c.y));
+        }
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+        if (prevMix.x > 0.) {
+            vec2 cPrev = wallOffset.y != 0.
+                ? clamp(vec2(1. - abs(1. - abs(c.x - wallOffset.y)), c.y), vec2(0.001), vec2(0.999))
+                : c;
+            vec3 prevSoft = texture(prevSoftArtwork, cPrev).rgb;
+            vec3 prevRgb;
+            if (dockSoftOnly || lifted >= softLift) {
+                prevRgb = prevSoft;
+            } else {
+                float edge = smoothstep(0., 1., slope);
+#if __VERSION__ >= 300
+                float lod = mix(.60, .20, edge);
+                prevRgb = textureLod(prevArtwork, cPrev, lod).rgb;
+#else
+                prevRgb = texture(prevArtwork, cPrev).rgb;
+#endif
+                float restBlur = mix(.15, .03, edge);
+                float blur = mix(restBlur, 1., lifted * invSoftLift);
+                prevRgb = mix(prevRgb, prevSoft, blur);
+            }
+            prevRgb *= 1. - prevMix.y;
+            rgb = mix(rgb, prevRgb, prevMix.x);
+        }
+#endif
+    }
+    float veil = mix(0.24, 0.32, isLight);
     return mix(rgb, dimColor, layer.y * veil);
 }
 
 vec3 dockTone(vec3 base, float lifted, float isLight, out float luma, out vec3 vivid) {
     luma = dot(base, vec3(0.299, 0.587, 0.114));
     vivid = mix(vec3(luma), base, mix(1.18, 1.08, lifted));
-    // High-transmission clear Liquid Glass at bottom (preserves bright colors & contrast);
-    // luminous frosted vibrancy when lifted over the blurred grid.
-    vec3 darkG = mix(vivid * 0.93 + vec3(0.010, 0.012, 0.016),
-                     vivid * 0.90 + vec3(0.082, 0.090, 0.104), lifted);
-    vec3 lightG = mix(mix(vivid, vec3(0.96, 0.97, 1.00), 0.12),
-                      mix(vivid, vec3(0.98, 0.98, 1.00), 0.30), lifted);
-    return mix(darkG, lightG, isLight);
+    // Tint only the lifted Dock, leaving the wallpaper colour intact at rest.
+    vec3 darkG = vivid * .90 + vec3(.082, .090, .104);
+    vec3 lightG = mix(vivid, vec3(.98, .98, 1.), .30);
+    return mix(base, mix(darkG, lightG, isLight), lifted);
 }
 
 vec4 dockGlass() {
@@ -129,7 +149,7 @@ vec4 dockGlass() {
     const float n = 2.32;
     const float bevel = 0.19;
     vec2 side = min(uv, 1. - uv) * vec2(panel.x, 1.);
-#ifdef DOCK_CLEAR
+#if defined(DOCK_CLEAR) || defined(DOCK_SLIDE)
     const float lifted = 0.;
 #else
     float lifted = panel.z;
@@ -137,20 +157,40 @@ vec4 dockGlass() {
     float isLight = step(0.5, dimColor.r);
     float dx = panel.y - uv.x;
     vec2 baseP = crop.xy + uv * crop.zw;
+
+    // A shallow cylindrical lens spans the whole Dock. Its centre line
+    // and perimeter stay pinned to the scene, independent of tile focus.
+#ifndef DOCK_SOFT
+    float y = .5 - uv.y;
+    float crown = y * (1. - 4. * y * y) * smoothstep(r, 2. * r, side.x);
+    baseP.y += crop.w * (.14 * max(1. - lifted * invSoftLift, 0.)) * crown;
+#endif
+    // ES 2 normally redraws just the rim while focus moves over clear glass.
+    // On Mali-470 a single sampling path is faster for these narrow strips.
+#ifndef DOCK_CLEAR
     if (side.x >= r && side.y >= bevel) {
-        float luma;
-        vec3 vivid;
-        vec3 col = dockTone(dockInterior(baseP, lifted), lifted, isLight, luma, vivid);
+        vec3 col = dockScene(baseP, vec2(0.), 0., lifted, isLight);
+        if (lifted > 0.) {
+            float luma;
+            vec3 vivid;
+            col = dockTone(col, lifted, isLight, luma, vivid);
+        }
         return vec4(clamp(col, 0., 1.), 1.0);
     }
-    vec2 q = max(1. - side / r, 0.);
+#endif
     float d = min(side.x, side.y);
     vec2 normal = side.x < side.y ? vec2(1.,0.) : vec2(0.,1.);
-    if (min(q.x,q.y) > 0.) {
-        vec2 grad = pow(q, vec2(n - 1.));
-        normal = normalize(grad);
-        float norm = pow(dot(grad,q), 1./n);
-        d = r * (1. - norm) * pow(norm, n - 1.) / max(length(grad), 1e-8);
+    if (max(side.x, side.y) < r) {
+        vec2 q = 1. - side / r;
+        if (min(q.x, q.y) > 0.) {
+            vec2 grad = pow(q, vec2(n - 1.));
+            float gradLen = length(grad);
+            if (gradLen > 1e-4) {
+                normal = grad / gradLen;
+                float norm = pow(dot(grad, q), 1. / n);
+                d = r * (1. - norm) * pow(norm, n - 1.) / gradLen;
+            }
+        }
     }
     normal *= sign(0.5 - uv);
 #if __VERSION__ >= 300 || defined(GL_OES_standard_derivatives)
@@ -161,21 +201,11 @@ vec4 dockGlass() {
     float coverage = smoothstep(-0.5*aa, 0.5*aa, d);
     float slope = clamp(1. - max(d, 0.) / bevel, 0., 1.);
     float bend = slope * slope;
-    vec3 base;
-    if (slope > 0.) {
-        // Balanced seamless convex rim wave (+normal, inward) across the visible
-        // 23px glass lip: 0px at d=0 (exact edge alignment), gentle +8.7px peak at
-        // d~14.5px, min derivative 0.55 (no arches or icicle streaks).
-        float u = clamp(1. - slope, 0., 1.);
-        float wave = u * (slope * slope) * 6.75;
-        vec2 scale = crop.zw / vec2(panel.x, 1.);
-        float amp = mix(0.038, 0.014, lifted);
-        vec2 refractVec = normal * scale * (amp * wave);
-        float disp = 0.010 * (1. - 0.5 * lifted);
-        base = dockBevel(baseP, refractVec, disp, slope, lifted);
-    } else {
-        base = dockInterior(baseP, lifted);
-    }
+    // Join the rounded lip to the body with zero offset and zero slope.
+    float wave = (1. - slope) * bend * 6.75;
+    vec2 scale = crop.zw / vec2(panel.x, 1.);
+    vec2 refraction = normal * scale * (mix(.051, .014, lifted) * wave);
+    vec3 base = dockScene(baseP, refraction, slope, lifted, isLight);
     float luma;
     vec3 vivid;
     vec3 col = dockTone(base, lifted, isLight, luma, vivid);
@@ -194,7 +224,7 @@ vec4 dockGlass() {
         vec3 rimTint = mix(vec3(1.0), clamp(vivid * 1.55, 0.0, 1.35), 0.58 * (1. - lifted));
         vec3 causticTint = mix(vec3(1.0), clamp(vivid * 1.40, 0.0, 1.35), 0.65 * (1. - lifted));
         col += causticTint * (bend * (.012 + .085 * luma + .028 * facing + .042 * focus + .024 * corner));
-        col += causticTint * (shoulder * (.010 + .038 * luma + .014 * facing + .018 * corner));
+        col += causticTint * (shoulder * (.019 + .046 * luma + .014 * facing + .018 * corner));
         col += rimTint * (rim * (.14 + .09 * lifted + .24 * luma + .22 * spec * spec + .14 * corner + .15 * focus) * (.74 + .26 * facing));
     }
     return vec4(clamp(col, 0., 1.), coverage);

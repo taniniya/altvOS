@@ -55,3 +55,6 @@ pub unsafe extern "C" fn mallopt(_option: core::ffi::c_int, _value: core::ffi::c
 }
 #[cfg(any(target_os = "android", test))]
 mod transition;
+
+#[cfg(any(target_os = "android", test))]
+mod switcher;

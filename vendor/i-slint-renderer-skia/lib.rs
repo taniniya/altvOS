@@ -260,10 +260,17 @@ impl SkiaRenderer {
         if !retain {
             self.layer_cache.clear_all();
         }
-        #[cfg(target_os = "android")]
-        font_cache::FONT_CACHE.with_borrow_mut(|cache| cache.release_manager());
         if let Some(surface) = self.surface.borrow().as_ref() {
             surface.trim_idle();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn trim_background(&self) {
+        self.layer_cache.clear_all();
+        font_cache::FONT_CACHE.with_borrow_mut(|cache| cache.release_manager());
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.trim_background();
         }
     }
 
@@ -692,7 +699,7 @@ impl SkiaRenderer {
         let window_adapter = self.window_adapter()?;
         let window = window_adapter.window();
 
-        surface.render(
+        let result = surface.render(
             window,
             surface_size,
             &|skia_canvas, gr_context, back_buffer_age| {
@@ -708,7 +715,19 @@ impl SkiaRenderer {
                 )
             },
             &self.pre_present_callback,
-        )
+        );
+        #[cfg(target_os = "android")]
+        if let Ok(window_adapter) = self.window_adapter() {
+            let trim_now = BACKGROUND.with(|slot| {
+                slot.borrow().upgrade().is_some_and(|bg| {
+                    bg.adapter.ptr_eq(&Rc::downgrade(&window_adapter)) && bg.trim.replace(false)
+                })
+            });
+            if trim_now {
+                surface.trim_scratch();
+            }
+        }
+        result
     }
 
     fn render_to_canvas(
@@ -788,8 +807,6 @@ impl SkiaRenderer {
         );
 
         let mut dirty_region = None;
-        #[cfg(target_os = "android")]
-        let trim_after;
 
         {
             let mut item_renderer: &mut dyn ItemRenderer = &mut skia_item_renderer;
@@ -894,20 +911,6 @@ impl SkiaRenderer {
             }
 
             #[cfg(target_os = "android")]
-            {
-                trim_after = native.as_ref().is_some_and(|bg| bg.trim.replace(false));
-            }
-            #[cfg(target_os = "android")]
-            if trim_after && let Some(ctx) = gr_context.as_mut() {
-                // Skia owns this context. Never clear a live layer or a borrowed
-                // GL texture. Reuse driver pages before allocating the next layer.
-                ctx.purge_unlocked_resources(skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly);
-                let limit = ctx.resource_cache_limit();
-                ctx.set_resource_cache_limit(limit.min(4 * 1024 * 1024));
-                ctx.set_resource_cache_limit(limit);
-            }
-
-            #[cfg(target_os = "android")]
             if let Some([l, t, r, b]) = native.and_then(|bg| bg.clip.take()) {
                 skia_canvas.clip_rect(
                     skia_safe::Rect::new(l as f32, t as f32, r as f32, b as f32), None, false,
@@ -950,18 +953,6 @@ impl SkiaRenderer {
 
         if let Some(ctx) = gr_context.as_mut() {
             ctx.flush(None);
-            // Also evict layers that were just released during this frame's pass
-            // (e.g. a 7.91 MiB 1080p Preferences cache when hold-menu-cache ends).
-            #[cfg(target_os = "android")]
-            if trim_after {
-                ctx.purge_unlocked_resources(
-                    skia_safe::gpu::PurgeResourceOptions::ScratchResourcesOnly,
-                );
-                let limit = ctx.resource_cache_limit();
-                ctx.set_resource_cache_limit(limit.min(4 * 1024 * 1024));
-                ctx.set_resource_cache_limit(limit);
-                ctx.flush_and_submit();
-            }
         }
 
         dirty_region
@@ -1193,6 +1184,16 @@ pub trait Surface {
 
     /// Discard unlocked scratch textures once interaction has settled.
     fn trim_idle(&self) {}
+
+    /// Deeply trim GPU cache when the Android activity is stopped in background.
+    #[cfg(target_os = "android")]
+    fn trim_background(&self) {
+        self.trim_idle();
+    }
+
+    /// Purge scratch GPU resources after swap_buffers completes so exit frames never stall.
+    #[cfg(target_os = "android")]
+    fn trim_scratch(&self) {}
 
     /// Creates a new surface with the given window, display, and size.
     fn new(

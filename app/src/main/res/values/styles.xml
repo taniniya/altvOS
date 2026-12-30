@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AltVOS" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowAnimationStyle">@style/AltVOS.WindowAnimations</item>
+    </style>
+
+    <style name="AltVOS.WindowAnimations" parent="@android:style/Animation.Activity">
+        <item name="android:activityCloseEnterAnimation">@anim/launcher_return_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/app_return_exit</item>
+        <item name="android:taskCloseEnterAnimation">@anim/launcher_return_enter</item>
+        <item name="android:taskCloseExitAnimation">@anim/app_return_exit</item>
+        <item name="android:taskToFrontEnterAnimation">@anim/launcher_return_enter</item>
+        <item name="android:taskToFrontExitAnimation">@anim/app_return_exit</item>
+        <item name="android:taskToBackEnterAnimation">@anim/launcher_return_enter</item>
+        <item name="android:taskToBackExitAnimation">@anim/app_return_exit</item>
+        <item name="android:wallpaperOpenEnterAnimation">@anim/launcher_return_enter</item>
+        <item name="android:wallpaperOpenExitAnimation">@anim/app_return_exit</item>
+    </style>
+</resources>

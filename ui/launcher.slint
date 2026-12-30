@@ -4,7 +4,8 @@ import {Preferences, SettingRow, SettingsPage} from "settings.slint";
 export {SettingRow, Lens}
 import {AppMenu, MenuEntry} from "app-menu.slint";
 import {Controls, Avatar, Lens, Symbol} from "controls.slint";
-export {MenuEntry}
+import {AppSwitcher, SwitcherCard} from "switcher.slint";
+export {MenuEntry, SwitcherCard}
 export struct Story {
     section:string,link:string,video:string,title: string, image: image, continuation: bool, detail: string,
     progress: float, left: color, right: color, poster: string, unavailable: bool,
@@ -103,12 +104,13 @@ component Tile inherits Rectangle {
     property <float> pulse: selected ? 1 : 0;
     animate pulse { duration: 850ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
     property <float> strength: focus-weight * emphasis;
-    property <float> shadow-alpha: (0.24 + 0.16 * strength) * (1 - 0.82 * menu-lift);
+    property <float> shadow-alpha: (0.24 + 0.16 * strength * (1 - 0.55 * root.press-depth)) * (1 - 0.82 * menu-lift);
     // Subtle bottom-edge color reflection on the focused app tile only (never a 4-sided neon halo).
-    property <float> glow-alpha: root.enable-glow && !root.app.folder ? 0.22 * strength * (1 - menu-lift) : 0;
+    property <float> glow-alpha: root.enable-glow && !root.app.folder ? 0.22 * strength * (1 - 0.5 * root.press-depth) * (1 - menu-lift) : 0;
     in property <AppTile> app;
     in property <[image]> masks;
     in property <bool> selected;
+    in property <bool> pressed;
     in property <bool> light;
     in property <bool> editing;
     in property <bool> grabbed;
@@ -122,7 +124,16 @@ component Tile inherits Rectangle {
     in property <length> shift;
     property <float> grab-boost: root.grabbed ? 0.05 : 0;
     animate grab-boost { duration: 150ms; easing: ease-out; }
-    property <float> zoom: 1 + (magnification - 1 + grab-boost) * strength;
+    // tvOS tactile press-down: compresses ~11.5% toward 0.885x of focused size
+    // and tightens shadow before springing out into app/folder/Settings launch.
+    property <float> press-depth: root.pressed && root.enable-motion && !root.fullscreen-copy ? 1 : 0;
+    animate press-depth {
+        duration: !root.enable-motion ? 0ms : root.pressed ? 115ms : 150ms;
+        easing: ease-out;
+    }
+    property <float> press-scale: 1 - 0.115 * root.press-depth;
+    property <length> press-y: root.height * 0.015 * root.press-depth;
+    property <float> zoom: (1 + (magnification - 1 + grab-boost) * strength) * press-scale;
     property <angle> wiggle: root.editing && root.enable-motion && !root.fullscreen-copy
         ? sin((root.wiggle-clock * 1.15 + root.app.slot * 73) * 1deg) * (root.grabbed ? 1.8deg : 1.25deg)
         : 0deg;
@@ -135,11 +146,18 @@ component Tile inherits Rectangle {
     property <length> face-w: root.width * root.zoom;
     property <length> face-h: root.height * root.zoom;
     property <length> face-x: (root.width - self.face-w) / 2 + root.displacement * root.emphasis;
-    property <length> face-y: (root.height - self.face-h) / 2;
+    property <length> face-y: (root.height - self.face-h) / 2 + root.press-y;
+    property <float> target-zoom: 1 + (magnification - 1 + grab-boost) * strength;
+    property <length> target-w: root.width * root.target-zoom;
+    property <length> target-h: root.height * root.target-zoom;
+    property <length> target-x: (root.width - self.target-w) / 2 + root.displacement * root.emphasis;
+    property <length> target-y: (root.height - self.target-h) / 2;
     callback capture(length, length, length, length);
     init => {
-        if root.launching || root.closing {
+        if root.launching {
             root.capture(root.x + root.face-x, root.y + root.face-y, root.face-w, root.face-h);
+        } else if root.closing {
+            root.capture(root.x + root.target-x, root.y + root.target-y, root.target-w, root.target-h);
         }
     }
     changed launching => {
@@ -149,7 +167,7 @@ component Tile inherits Rectangle {
     }
     changed closing => {
         if root.closing {
-            root.capture(root.x + root.face-x, root.y + root.face-y, root.face-w, root.face-h);
+            root.capture(root.x + root.target-x, root.y + root.target-y, root.target-w, root.target-h);
         }
     }
 
@@ -161,7 +179,7 @@ component Tile inherits Rectangle {
         width: parent.width;
         height: parent.height;
         x: root.displacement * root.emphasis;
-        y: 0px;
+        y: root.press-y;
         transform-scale: root.zoom;
         transform-rotation: root.wiggle;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -174,7 +192,7 @@ component Tile inherits Rectangle {
             width: parent.width * 1.40;
             height: parent.height * 1.66;
             x: -parent.width * 0.20;
-            y: -parent.height * 0.30 + parent.height * (0.042 + 0.056 * root.strength);
+            y: -parent.height * 0.30 + parent.height * (0.042 + 0.056 * root.strength * (1 - 0.50 * root.press-depth));
             opacity: root.direct-shadow ? 1 : clamp(root.shadow-alpha, 0, 0.48);
         }
         // Subtle reflected color bounce under the bottom edge of the focused tile only
@@ -266,13 +284,14 @@ export component Launcher inherits Window {
     property <bool> priming: prepare-controls && optics-ready && opened==0 && starting;
     out property <bool> panel-base-static: setup-opacity==0 && optics-ready && active && profile-focused && !shelf-visible
         && !show-cards && !playing && !expanded && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing
-        && settings-open==0 && message=="" && !loading-wall && !gear
-        && applications.length>0 && clock-width<4.2;
+        && settings-open==0 && message=="" && !loading-wall && !loading-brand && !gear
+        && switcher-cards.length==0 && applications.length>0 && clock-width<4.2;
     // With a fixed scrim the only moving parts are the anchor and popover.
     property <bool> grid-settled: focused-row>0 && active && optics-ready && !profile-focused
         && !expanded && !playing && !editing && !folder-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
         && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
-        && quick<0 && panel<0 && opened==0 && !loading-wall && lift==0px
+        && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && lift==0px
+        && switcher-cards.length==0
         && pitch==260*design-pixel && grid-top==(100 - 260*max(0, focused-row - 2))*design-pixel;
     out property <bool> grid-base-static: grid-settled && !modal && !menu-visible;
     out property <bool> popover-base-static: grid-settled && menu-visible && !menu-capturing
@@ -282,9 +301,17 @@ export component Launcher inherits Window {
         && active && optics-ready && focused-row==0 && !profile-focused
         && !expanded && !playing && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
         && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
-        && quick<0 && panel<0 && opened==0 && !loading-wall && lift==0px
-        && entrance==1 && !prepare-menu && dock-emphasis==0
+        && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && lift==0px
+        && switcher-cards.length==0 && entrance==1 && !prepare-menu && dock-emphasis==0
         && grid-top==self.height - 256 * design-pixel && pitch==230 * design-pixel;
+    // Dock focus movement over a static backdrop only dirties the bottom Dock band.
+    out property <bool> dock-base-static: focused-row==0 && active && optics-ready && !profile-focused
+        && !expanded && !playing && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
+        && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
+        && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && !fading && !show-cards
+        && switcher-cards.length==0 && lift==0px && entrance==1 && dock-emphasis==1 && dock-lift==0 && clock-focus==0
+        && grid-top==self.height - 256 * design-pixel && pitch==230 * design-pixel
+        && (gear-alpha==0 || gear-alpha==1) && gear-slide==0;
     in property <int> focused-index: -1;
     in property <bool> profile-focused;
     in property <string> clock;
@@ -317,18 +344,121 @@ export component Launcher inherits Window {
     in property <image> soft-settings;
     in property <bool> gear;
     in property <bool> enable-shelf:true;
-    in property <image> basic-wall;
-    in property <image> basic-wall-prev;
-    in-out property <float> wall-fade: 1;
-    // Slow wallpaper crossfade: Rust sets wall-fade=0 on change, this
-    // timer eases it back to 1 (lite mode fades faster for old GPUs).
-    Timer {
-        running: root.wall-fade < 1; interval: 50ms;
-        triggered => {
-            root.wall-fade = min(1, root.wall-fade
-                + (root.lite-mode ? 0.06 : 0.022) + (1 - root.wall-fade) * 0.03);
+    in property <bool> enable-brands:true;
+    in property <string> brand-package;
+    in property <bool> brand-available;
+    in property <bool> loading-brand;
+    in property <bool> brand-wall-active;
+    in property <bool> prev-brand-wall-active;
+    in property <image> prev-basic-wall;
+    in property <image> prev-basic-soft-wall;
+    in property <float> wall-crossfade: 1.0;
+
+    // tvOS-style focus-settle debounce (~220ms) for Top Shelf brand backdrops,
+    // Settings gear, and fallback app icon: holds the previous hero steady while
+    // scrolling fast across the Dock or while Top Shelf recommendations load.
+    property <bool> shelf-settling: false;
+    out property <string> settled-brand-package: "";
+    out property <bool> settled-brand-available: false;
+    out property <bool> settled-gear: false;
+    out property <int> settled-hero: 0;
+    property <int> settled-column: -1;
+    out property <int> shelf-direction: 0;
+    out property <int> shelf-move-id: 0;
+    in property <float> gear-slide: 0.0;
+    in property <float> gear-alpha: 0.0;
+    callback shelf-settled();
+    public function cancel-shelf-settle() {
+        root.shelf-settling = false;
+    }
+    public function commit-shelf-target() {
+        root.shelf-settling = false;
+        if root.settled-brand-package != root.brand-package
+            || root.settled-brand-available != root.brand-available
+            || root.settled-gear != root.gear
+            || root.settled-hero != root.hero
+            || root.settled-column != root.column {
+            if root.settled-column >= 0 && root.column != root.settled-column && root.entrance >= 1 {
+                root.shelf-direction = root.column < root.settled-column ? -1 : 1;
+                root.shelf-move-id += 1;
+            } else if root.settled-column < 0 || root.entrance < 1 {
+                root.shelf-direction = 0;
+            }
+            root.settled-column = root.column;
+            root.settled-brand-package = root.brand-package;
+            root.settled-brand-available = root.brand-available;
+            root.settled-gear = root.gear;
+            root.settled-hero = root.hero;
+            if root.enable-motion
+                && !root.gear
+                && !(root.enable-brands && root.brand-available)
+                && (root.enable-shelf || !root.custom-wall) {
+                root.fading = true;
+            }
+            root.frame();
+        }
+        root.shelf-settled();
+    }
+    function schedule-shelf-settle() {
+        if !root.enable-motion || root.entrance < 1 || !root.active {
+            root.shelf-settling = false;
+            if !root.pending {
+                root.commit-shelf-target();
+            }
+        } else {
+            root.shelf-settling = true;
+            shelf-settle.restart();
         }
     }
+    shelf-settle := Timer {
+        running: root.shelf-settling && root.active;
+        interval: 220ms;
+        triggered => {
+            root.shelf-settling = false;
+            if !root.pending {
+                root.commit-shelf-target();
+            }
+        }
+    }
+    changed brand-package => { root.schedule-shelf-settle(); }
+    changed gear => { root.schedule-shelf-settle(); }
+    changed hero => {
+        if root.focused-row == 0 {
+            root.schedule-shelf-settle();
+        }
+    }
+    changed column => {
+        if root.focused-row == 0 {
+            root.schedule-shelf-settle();
+        }
+    }
+    changed focused-row => {
+        if root.focused-row == 0 {
+            root.schedule-shelf-settle();
+        }
+    }
+    changed brand-available => {
+        if root.brand-package == root.settled-brand-package && !root.shelf-settling && !root.pending {
+            root.settled-brand-available = root.brand-available;
+            root.frame();
+        } else {
+            root.schedule-shelf-settle();
+        }
+    }
+    changed pending => {
+        if !root.pending && !root.shelf-settling {
+            root.commit-shelf-target();
+        }
+    }
+    changed grid-revision => {
+        root.shelf-settling = false;
+        root.settled-column = root.column;
+        root.shelf-direction = 0;
+        root.commit-shelf-target();
+    }
+    out property <bool> brand-active: root.enable-brands && root.settled-brand-available
+        && !root.settled-gear && !root.show-cards && !root.playing;
+    in property <image> basic-wall;
     callback cursor-click();
     changed focused-index => { if root.focused-index >= 0 { root.cursor-click(); } }
     changed setting-index => { if root.settings-title != "" { root.cursor-click(); } }
@@ -343,7 +473,8 @@ export component Launcher inherits Window {
     in property <float> wall-dim;
     in property <bool> loading-wall;
     in-out property <bool> check-wall:true;
-    Timer { running:root.active && root.loading-wall; interval:300ms; triggered()=>{root.check-wall=true;root.frame();} }
+    Timer { running:root.active && root.loading-wall; interval:64ms; triggered()=>{root.check-wall=true;root.frame();} }
+    Timer { running:root.active && root.loading-brand; interval:32ms; triggered()=>{root.check-wall=true;root.frame();} }
     in property <bool> enable-glass:true;
     in property <bool> lite-mode;
     in property <bool> touch-remote;
@@ -405,7 +536,12 @@ export component Launcher inherits Window {
     property <int> last-panel: 1;
     // Keep the controls bound to the retained index so closing animations
     // do not replay focus transitions or invalidate cached text and symbols.
-    changed panel => { if panel>=0 { last-panel=panel; } }
+    changed panel => {
+        if panel>=0 {
+            last-panel=panel;
+            root.panel-instant-close=false;
+        }
+    }
     changed opened => { if opened==0 { last-panel=1; } }
     out property <int> sheet-focus: panel>=0 ? panel : last-panel;
     in property <string> network;
@@ -443,7 +579,7 @@ export component Launcher inherits Window {
 
     Timer { running: root.fading; interval: 16ms; triggered()=>{ root.fading=false; } }
     Timer { running: root.pending || root.fetching-poster; interval: root.fetching-poster ? 32ms : 80ms; triggered()=>{root.fetch();} }
-    property <bool> light-home: root.light-theme && !root.custom-wall && !root.show-cards;
+    property <bool> light-home: root.light-theme && !root.custom-wall && !root.brand-active && !root.show-cards;
     // Dock (row 0) and the recent-apps row (row 1, when present) tint the
     // background with the focused app's brand color; deeper grid rows keep
     // the retained tint.
@@ -453,11 +589,11 @@ export component Launcher inherits Window {
     out property <color> lower-tint: focused-row>0 ? retained-right :
         show-cards && stories[current-story].image.width>0 ? stories[current-story].right
         : root.light-theme ? #c3c7d4 : #101210;
-    animate lower-tint { duration: root.custom-wall && !root.show-cards ? 0ms : 230ms; }
-    animate tint { duration: root.custom-wall && !root.show-cards ? 0ms : 230ms; }
+    animate lower-tint { duration: !root.enable-motion || ((root.custom-wall || root.brand-active) && !root.show-cards) || root.settings-opaque || root.switcher-opaque || root.folder-opaque ? 0ms : 230ms; }
+    animate tint { duration: !root.enable-motion || ((root.custom-wall || root.brand-active) && !root.show-cards) || root.settings-opaque || root.switcher-opaque || root.folder-opaque ? 0ms : 230ms; }
     out property <float> glint: 0.5 + ((mod(column,columns) - (columns - 1)*0.5) * step
         + (column==0 ? edge-shift : column==columns - 1 ? -edge-shift : 0px)) / max(1px, dock.width);
-    animate glint { duration: 180ms; }
+    animate glint { duration: !root.enable-motion || root.settings-opaque || root.switcher-opaque || root.folder-opaque ? 0ms : 180ms; }
     in property <image> glass;
     in property <image> es2-dock;
     in property <image> clock-glass;
@@ -491,6 +627,8 @@ export component Launcher inherits Window {
         {x:1.45,y:5.14,w:3.58,h:0.60}
     ];
     in property <bool> glass-ready;
+    in property <bool> es2-backdrop-ready;
+    property <bool> native-backdrop: root.glass-ready || root.es2-backdrop-ready;
     out property <float> dock-top: dock.y / max(1px, root.height);
     out property <float> dock-width: dock.width / max(1px, root.width);
     out property <float> dock-height: dock.height / max(1px, root.height);
@@ -664,8 +802,7 @@ export component Launcher inherits Window {
         root.menu-open=false;
         root.menu-capturing=false;
         root.hidden-index=-1;
-        root.pressed=false;
-        root.held=false;
+        root.cancel-press();
         root.dismiss();
     }
     callback choose-option(int);
@@ -684,6 +821,46 @@ export component Launcher inherits Window {
     property <bool> context-key-held: false;
     property <bool> pressed;
     property <bool> held;
+    property <bool> press-matured: false;
+    property <bool> press-pending: false;
+    property <bool> can-press-tile: !root.modal && root.panel < 0 && root.card < 0
+        && !root.launching && !root.closing
+        && (root.folder-open
+            ? (!root.folder-animating && !root.folder-title-focused && !root.folder-editing && root.folder-focused >= 0)
+            : (!root.profile-focused && !root.editing && root.focused-index >= 0));
+    property <bool> tile-pressed: root.can-press-tile && ((root.pressed && !root.held) || root.press-pending);
+    function begin-return-press() {
+        if !root.pressed {
+            root.press-pending = false;
+            root.pressed = true;
+            root.held = false;
+            root.press-matured = false;
+            if root.enable-motion && root.can-press-tile {
+                press-dip.restart();
+            } else {
+                root.press-matured = true;
+            }
+        }
+    }
+    public function cancel-press() {
+        root.pressed = false;
+        root.held = false;
+        root.press-pending = false;
+        root.press-matured = false;
+    }
+    press-dip := Timer {
+        running: root.active && (root.pressed || root.press-pending) && !root.press-matured && !root.held;
+        interval: 80ms;
+        triggered => {
+            root.press-matured = true;
+            if root.press-pending {
+                if root.can-press-tile {
+                    root.activate();
+                }
+                root.press-pending = false;
+            }
+        }
+    }
     Timer {
         running:root.active && root.pressed && !root.held;
         interval:550ms;
@@ -691,6 +868,7 @@ export component Launcher inherits Window {
             if root.pressed && !root.modal && root.panel<0 && root.card<0
                 && ((root.folder-open && root.folder-focused>=0) || (!root.folder-open && root.focused-index>=0)) {
                 root.held=true;
+                root.press-pending=false;
                 root.open-menu();
             }
         }
@@ -790,7 +968,7 @@ export component Launcher inherits Window {
     // sampling the full 1080p wallpaper while the card is large (64x36 only).
     property <float> overlay-blur: root.hidden-index >= 0 ? 1 : 0;
     animate overlay-blur { duration: 210ms; easing: ease-out; }
-    out property <float> backdrop-soft: (glass-ready || basic-soft-wall.width > 0)
+    out property <float> backdrop-soft: (native-backdrop || basic-soft-wall.width > 0)
         && !expanded && !playing && entrance == 1
         ? max(
             max(
@@ -798,9 +976,10 @@ export component Launcher inherits Window {
                 overlay-blur * 0.92),
             root.dimming)
         : 0;
-    out property <bool> menu-cached: menu-transition || hold-menu-cache || priming-menu
+    out property <bool> menu-cached: menu-transition || menu-fade-mode != 0 || hold-menu-cache || priming-menu
         || (settings-open > 0 && settings-open < 1);
-    out property <float> backdrop-dim: glass-ready && focused-row == 0 && !shelf-visible && !expanded
+    out property <float> backdrop-dim: native-backdrop && focused-row == 0
+        && (!shelf-visible || brand-active) && !show-cards && !settled-gear && !expanded
         && !playing && entrance == 1 ? transition-dim : 0;
     // Some activities consume the intent without taking the foreground.
     Timer {
@@ -828,8 +1007,10 @@ export component Launcher inherits Window {
     // A focused end tile has the same inset on its outer side as above and below.
     property <float> dock-zoom: 184 / 150;
     property <length> end-padding: (dock.width - (columns - 1)*step - tile-width) / 2;
-    property <length> edge-shift: (dock.height - tile-height*dock-zoom) / 2
-        + tile-width*(dock-zoom - 1) / 2 - end-padding;
+    property <length> edge-shift: round(
+        ((dock.height - tile-height*dock-zoom) / 2
+            + tile-width*(dock-zoom - 1) / 2 - end-padding) / 1phx
+    ) * 1phx;
     // The same animated value drives every Dock tile and buffer eligibility.
     // At zero, even a mid-navigation reversal leaves no focus transform.
     property <float> dock-emphasis: card<0 ? 1 : 0;
@@ -913,14 +1094,62 @@ export component Launcher inherits Window {
     callback feature-action(string);
     callback feature-tick();
     Timer { running: root.active; interval: 700ms; triggered => { root.feature-tick(); } }
+    in property <string> copy-switcher-hint;
     in property <[string]> control-labels;
     in property <[string]> quick-titles;
+    in-out property <int> switcher-epoch: 0;
+    in-out property <bool> switcher-open: false;
+    in-out property <bool> switcher-launching: false;
+    in-out property <bool> switcher-animating: false;
+    in-out property <float> switcher-open-p: 0;
+    in-out property <float> switcher-launch-p: 0;
+    in-out property <float> switcher-scroll-pos: 0;
+    in-out property <float> switcher-dismiss-p: 0;
+    in-out property <int> switcher-bump-seq: 0;
+    in-out property <int> switcher-focused: 0;
+    in-out property <[SwitcherCard]> switcher-cards;
+    in-out property <SwitcherCard> switcher-active-card;
+    in-out property <image> switcher-home-preview;
+    in-out property <bool> switcher-home-capturing: false;
+    in-out property <bool> backdrop-resident: false;
+    in-out property <color> switcher-accent: #2b384c;
+    in-out property <string> switcher-title;
+    in-out property <bool> switcher-active-is-home: true;
+    in-out property <bool> switcher-dismissing: false;
+    in-out property <SwitcherCard> switcher-dismiss-card;
+    in-out property <float> switcher-home-bump: 0;
+    property <bool> switcher-fade-close: !root.switcher-open
+        && root.switcher-cards.length > 0
+        && !root.switcher-active-is-home
+        && !root.switcher-launching;
+    out property <bool> switcher-opaque: !root.switcher-home-capturing
+        && root.switcher-cards.length > 0
+        && !root.switcher-fade-close;
+    Timer {
+        running: root.switcher-launching;
+        interval: 3000ms;
+        triggered => { root.switcher-close(); }
+    }
+    callback switcher-move(int);
+    callback switcher-dismiss();
+    callback switcher-activate();
+    callback switcher-close();
+    callback switcher-closed();
+    callback switcher-launch-ready();
+    callback switcher-dismiss-finished();
+    callback switcher-select(int);
+    callback switcher-poll();
+    Timer {
+        running: root.switcher-open && root.active && !root.switcher-animating;
+        interval: 250ms;
+        triggered => { root.switcher-poll(); }
+    }
     Timer {
         running: root.setup-waiting && root.active;
         interval: 100ms;
         triggered => { root.setup-action(-1); }
     }
-    property <float> setup-opacity: setup-page>=0 ? 1 : 0;
+    out property <float> setup-opacity: setup-page>=0 ? 1 : 0;
     animate setup-opacity { duration:root.setup-page>=0 ? 0ms : root.lite-mode ? 200ms : 550ms; easing:ease-in-out; }
 
     init => { remote.focus(); }
@@ -949,6 +1178,21 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.saver-on { root.feature-action("saver-off"); return true; }
+            if root.switcher-open || root.switcher-cards.length > 0 {
+                if root.switcher-launching { return true; }
+                if key == Key.LeftArrow {
+                    root.switcher-move(-1);
+                } else if key == Key.RightArrow {
+                    root.switcher-move(1);
+                } else if key == Key.UpArrow && !repeat {
+                    root.switcher-dismiss();
+                } else if key == Key.Return && !repeat {
+                    root.switcher-activate();
+                } else if (key == Key.Back || key == Key.Escape) && !repeat {
+                    root.switcher-close();
+                }
+                return true;
+            }
             if root.launching {
                 if !root.submitted && (key == Key.Back || key == Key.Escape) {
                     if root.opening-menu { root.setting(-1, 0); }
@@ -957,7 +1201,9 @@ export component Launcher inherits Window {
                 return true;
             }
             if root.closing {
-                if repeat && (key == Key.Back || key == Key.Escape) {
+                // Swallow trailing Back/Escape presses when exiting an app via multi-Back
+                // so they neither cancel the close animation nor close an open folder.
+                if key == Key.Back || key == Key.Escape {
                     return true;
                 }
                 root.finish-close();
@@ -1062,6 +1308,7 @@ export component Launcher inherits Window {
             }
             if root.folder-open {
                 if key==Key.Back || key==Key.Escape {
+                    root.cancel-press();
                     if !repeat {
                         if root.folder-editing { root.edit(false); }
                         else { root.close-folder(); }
@@ -1069,18 +1316,19 @@ export component Launcher inherits Window {
                     return true;
                 }
                 if (key == Key.Menu || key == Key.Pause) && root.folder-focused >= 0 {
+                    root.cancel-press();
                     if !repeat {
                         root.context-key-held = true;
                         root.open-menu();
                     }
                     return true;
                 }
-                if (key == Key.LeftArrow) { root.move-focus(-1, 0); return true; }
-                if (key == Key.RightArrow) { root.move-focus(1, 0); return true; }
-                if (key == Key.UpArrow) { root.move-focus(0, -1); return true; }
-                if (key == Key.DownArrow) { root.move-focus(0, 1); return true; }
+                if (key == Key.LeftArrow) { root.cancel-press(); root.move-focus(-1, 0); return true; }
+                if (key == Key.RightArrow) { root.cancel-press(); root.move-focus(1, 0); return true; }
+                if (key == Key.UpArrow) { root.cancel-press(); root.move-focus(0, -1); return true; }
+                if (key == Key.DownArrow) { root.cancel-press(); root.move-focus(0, 1); return true; }
                 if (key == Key.Return) {
-                    if !root.pressed {root.pressed=true;root.held=false;}
+                    root.begin-return-press();
                     return true;
                 }
                 return false;
@@ -1108,25 +1356,27 @@ export component Launcher inherits Window {
                 return true;
             }
             if (key == Key.LeftArrow) {
+                root.cancel-press();
                 if root.profile-focused && !root.editing && !root.moving {
                     root.widget-index=root.widget-items.length - 1; return true;
                 }
                 root.move-focus(-1, 0); return true;
             }
             if (key == Key.RightArrow) {
+                root.cancel-press();
                 if root.focused-index>=0 && mod(root.focused-index, root.columns)==root.columns - 1 && !root.moving && !root.editing {
                     root.widget-index=0; return true;
                 }
                 root.move-focus(1, 0); return true;
             }
-            if (key == Key.UpArrow) { root.move-focus(0, -1); return true; }
-            if (key == Key.DownArrow) { root.move-focus(0, 1); return true; }
+            if (key == Key.UpArrow) { root.cancel-press(); root.move-focus(0, -1); return true; }
+            if (key == Key.DownArrow) { root.cancel-press(); root.move-focus(0, 1); return true; }
             if (key == Key.Return) {
-                if !root.pressed {root.pressed=true;root.held=false;}
+                root.begin-return-press();
                 return true;
             }
             // Android otherwise finishes the HOME activity on an unhandled Back.
-            if root.glass-ready && key==Key.Back { return true; }
+            if root.glass-ready && key==Key.Back { root.cancel-press(); return true; }
             return false;
             }
     function handle-key-up(key: string) -> bool {
@@ -1141,12 +1391,24 @@ export component Launcher inherits Window {
             }
             if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 { return true; }
             if root.glass-ready && key==Key.Back { return true; }
-            if root.launching { root.pressed = false; return true; }
+            if root.launching { root.cancel-press(); return true; }
             if (key == Key.Return) {
 
                 if root.pressed && !root.held {
-                    if root.modal {root.choose-option(root.hidden-index>=0 ? root.hidden-index : root.menu-index);}
-                    else {root.activate();}
+                    if root.modal {
+                        root.choose-option(root.hidden-index>=0 ? root.hidden-index : root.menu-index);
+                        root.pressed = false;
+                    } else if root.enable-motion && root.can-press-tile && !root.press-matured {
+                        // Finish the guaranteed ~80ms press dip before springing into launch.
+                        root.pressed = false;
+                        root.press-pending = true;
+                    } else {
+                        // Activate while tile-pressed is still true so capture() reads the compressed bounds.
+                        root.activate();
+                        root.pressed = false;
+                    }
+                } else {
+                    root.pressed = false;
                 }
                 root.pressed=false;return true;
             }
@@ -1158,34 +1420,49 @@ export component Launcher inherits Window {
         key-released(event) => { return root.handle-key-up(event.text) ? accept : reject; }
     }
 
-    // Keep the grid alive for Back, but stop painting it under the opaque menu or settled open folder.
-    out property <bool> settings-opaque: !saver-on && settings-title!="" && settings-shown && !launching && !closing && settings-open>=1;
+    // Keep the grid alive for Back, but stop painting it under opaque overlays.
+    out property <bool> settings-opaque: !saver-on && settings-title!="" && settings-shown && !launching && !closing && menu-fade-mode==0 && settings-open>=1;
     Rectangle {
-        visible:!root.settings-opaque && !root.folder-opaque;
+        visible:!root.settings-opaque && !root.folder-opaque && !root.switcher-opaque
+            && !(root.setup-page>=0 && root.setup-opacity>=1)
+            && !(root.card-menu && root.transition-progress>=0.96);
         width:root.width; height:root.height;
-    if root.wall-fade<1 && root.basic-wall-prev.width>0: Image {
-        source:root.basic-wall-prev; image-fit:cover;
-        width:root.width*root.expansion; height:root.height*root.expansion;
-        x:(root.width - self.width)/2;y:(root.height - self.height)/2;
+    if !root.native-backdrop && (root.basic-wall.width==0 || (root.wall-crossfade<1 && root.prev-basic-wall.width==0)): Rectangle {
+        background: @linear-gradient(137deg, root.tint, root.lower-tint);
     }
-    if !root.glass-ready && root.basic-wall.width>0 && (root.backdrop-soft<1 || root.wall-fade<1): Image {
+    if !root.native-backdrop && root.basic-wall.width>0 && root.backdrop-soft<1: Image {
         source:root.basic-wall; image-fit:cover;
         width:root.width*root.expansion; height:root.height*root.expansion;
         x:(root.width - self.width)/2;y:(root.height - self.height)/2;
-        opacity: root.wall-fade;
+        opacity: root.prev-basic-wall.width>0 ? 1 : root.wall-crossfade;
     }
-    if !root.glass-ready && root.basic-soft-wall.width>0 && root.backdrop-soft>0: Image {
+    if !root.native-backdrop && root.basic-soft-wall.width>0 && root.backdrop-soft>0: Image {
         source:root.basic-soft-wall; image-fit:cover;
         width:root.width*root.expansion; height:root.height*root.expansion;
         x:(root.width - self.width)/2;y:(root.height - self.height)/2;
-        opacity:root.backdrop-soft;
+        opacity: root.backdrop-soft * (root.prev-basic-wall.width>0 ? 1 : root.wall-crossfade);
     }
-    if !root.glass-ready && root.basic-wall.width>0 && root.wall-dim>0: Rectangle {
-        background:black; opacity:root.wall-dim;
+    if !root.native-backdrop && root.basic-wall.width>0 && root.wall-dim>0 && !root.brand-wall-active: Rectangle {
+        background:black;
+        opacity: root.wall-dim * (root.prev-basic-wall.width>0 ? 1 : root.wall-crossfade);
     }
-    if !root.glass-ready && root.basic-wall.width==0: Rectangle {
-        background: @linear-gradient(137deg, root.tint, root.lower-tint);
+    if !root.native-backdrop && root.wall-crossfade<1 && root.prev-basic-wall.width>0 && root.backdrop-soft<1: Image {
+        source:root.prev-basic-wall; image-fit:cover;
+        width:root.width*root.expansion; height:root.height*root.expansion;
+        x:(root.width - self.width)/2;y:(root.height - self.height)/2;
+        opacity: 1 - root.wall-crossfade;
     }
+    if !root.native-backdrop && root.wall-crossfade<1 && root.prev-basic-soft-wall.width>0 && root.backdrop-soft>0: Image {
+        source:root.prev-basic-soft-wall; image-fit:cover;
+        width:root.width*root.expansion; height:root.height*root.expansion;
+        x:(root.width - self.width)/2;y:(root.height - self.height)/2;
+        opacity: root.backdrop-soft * (1 - root.wall-crossfade);
+    }
+    if !root.native-backdrop && root.wall-crossfade<1 && root.prev-basic-wall.width>0 && root.wall-dim>0 && !root.prev-brand-wall-active: Rectangle {
+        background:black;
+        opacity: root.wall-dim * (1 - root.wall-crossfade);
+    }
+    // No central gear/hero preview (fork): upstream settled-gear/settled-hero art omitted.
     if !root.saver-on && root.offer-listings && root.shelf-visible && !root.profile-focused && !root.editing && !root.folder-open && !root.modal && root.panel<0: Text {
         text:root.copy-listings-hint;
         horizontal-alignment:center;
@@ -1267,11 +1544,11 @@ export component Launcher inherits Window {
             }
         }
     }
-    if !root.saver-on && !root.glass-ready && root.dimming>0: Rectangle {
+    if !root.saver-on && !root.native-backdrop && root.dimming>0: Rectangle {
         background: (root.light-theme ? #eef1f6 : #14161c).transparentize(
             1 - (root.light-theme ? 0.32 : 0.24) * root.dimming);
     }
-    if !root.saver-on && root.dimming < 1: Image {
+    if !root.saver-on && root.dimming < 1 && dock.y + dock.height > 0px: Image {
         source: root.masks[7]; colorize:black;
         opacity: 0.26 * (1 - root.dimming);
         width: dock.width * 1.075;
@@ -1280,7 +1557,7 @@ export component Launcher inherits Window {
         y: dock.y - dock.height * 0.24;
     }
     dock := Image {
-        visible: !root.saver-on;
+        visible: !root.saver-on && self.y + self.height > 0px;
         source: root.enable-glass && root.glass-ready ? root.glass
             : root.enable-glass && root.es2-dock.width>0 ? root.es2-dock : @image-url("dock.png");
         image-fit: fill;
@@ -1320,6 +1597,7 @@ export component Launcher inherits Window {
         emphasis: entry.slot<root.columns ? root.dock-emphasis : 1;
         // Keep the focused folder tile settled at 1.22x underneath while open so closing hands off seamlessly.
         selected: entry.slot == root.focused-index;
+        pressed: !root.folder-open && root.tile-pressed && entry.slot == root.focused-index;
         light: root.light-theme;
         enable-glow: root.enable-glow;
         enable-motion: root.enable-motion;
@@ -1379,9 +1657,10 @@ export component Launcher inherits Window {
     }
     }
     // Include the first lens pass in the opening frame, before the next timer tick.
+    in-out property <bool> panel-instant-close: false;
     out property <float> opened: panel>=0 ? max(0.004, slide) : slide;
     property <float> slide: panel>=0 ? 1 : 0;
-    animate slide {duration:root.lite-mode ? 160ms : 340ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
+    animate slide {duration:root.panel-instant-close ? 0ms : root.lite-mode ? 160ms : 340ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
     // Unified tvOS 27 Control Center & Submenu overlay for both ES 3 and ES 2.
     if !root.saver-on && (root.opened>0 || root.priming): Rectangle {
         width:root.width;height:root.height;
@@ -1618,7 +1897,7 @@ export component Launcher inherits Window {
     }
     // Single continuous clock/avatar pill for both ES 3 (clock-glass at rest) and ES 2,
     // fading smoothly as the Dock lifts upward and stretching cleanly into Control Center.
-    if !root.saver-on && !root.settings-opaque && !root.folder-opaque && !root.expanded && root.pill-dock-fade > 0 && root.quick<0 && root.opened<1: pill := Rectangle {
+    if !root.saver-on && !root.settings-opaque && !root.folder-opaque && !root.switcher-opaque && !root.expanded && root.pill-dock-fade > 0 && root.quick<0 && root.opened<1: pill := Rectangle {
         property <float> stretch: clamp(root.opened / 0.78, 0, 1);
         property <float> shell-alpha: 1 - clamp((root.opened - 0.42) / 0.38, 0, 1);
         property <float> glass-mix: clamp(root.opened / 0.32, 0, 1);
@@ -1812,6 +2091,7 @@ export component Launcher inherits Window {
                         masks: root.masks;
                         magnification: !root.enable-zoom ? 1 : 1.18;
                         selected: root.folder-open && !root.folder-animating && !root.folder-title-focused && fentry.slot == root.folder-focused;
+                        pressed: root.folder-open && root.tile-pressed && fentry.slot == root.folder-focused;
                         light: root.light-theme;
                         editing: root.folder-editing;
                         grabbed: root.folder-moving && !root.folder-title-focused && fentry.slot == root.folder-focused;
@@ -1933,9 +2213,9 @@ export component Launcher inherits Window {
         }
     }
     in-out property <bool> settings-shown;
-    property <float> settings-open: settings-shown ? 1 : 0;
-    animate settings-open {duration:root.menu-transition ? 0ms : 155ms;easing:ease-out;}
-    property <bool> settings-fade-done: settings-title!="" && !settings-shown && !closing && settings-open<=0;
+    in-out property <int> menu-fade-mode: 0; // 0=idle, 1=FadeOpenMenu, 2=FadeCloseMenu
+    in-out property <float> settings-open: 0;
+    property <bool> settings-fade-done: settings-title!="" && !settings-shown && !closing && menu-fade-mode==0 && settings-open<=0;
     changed settings-fade-done => {
         if root.settings-fade-done {
             root.settings-closed();
@@ -1963,14 +2243,14 @@ export component Launcher inherits Window {
         height: root.height - dock.y;
         background: black.transparentize(1 - root.transition-dim);
     }
-    if !root.saver-on && ((root.settings-title!="" && (root.settings-open > 0 || root.menu-transition)) || root.priming-menu): Rectangle {
+    if !root.saver-on && ((root.settings-title!="" && (root.settings-open > 0 || root.menu-transition || root.menu-fade-mode != 0)) || root.priming-menu): Rectangle {
         property <float> p: root.transition-progress;
         x: root.card-menu ? root.launch-x * (1 - p) : 0px;
         y: root.card-menu ? root.launch-y * (1 - p) : 0px;
         width: root.card-menu ? root.launch-width * (1 - p) + root.width * p : root.width;
         height: root.card-menu ? root.launch-height * (1 - p) + root.height * p : root.height;
-        border-radius: root.card-menu && p < 0.92 ? root.launch-height * 0.19 * (1 - p * p) : 0px;
-        clip: root.card-menu && p < 0.92;
+        border-radius: root.card-menu && p < 0.80 ? root.launch-height * 0.19 * (1 - p * p) : 0px;
+        clip: root.card-menu && p < 0.80;
 
         Rectangle {
             // Compile the hidden menu passes without a full-window RGBA target.
@@ -1990,7 +2270,7 @@ export component Launcher inherits Window {
                 caption: root.settings-caption;
                 cache-rendering-hint: root.menu-cached;
                 opacity: root.priming-menu ? 1 / 65536
-                    : root.preparing-menu ? 1 / 255
+                    : (root.preparing-menu || (root.menu-fade-mode == 1 && root.preparing-transition)) ? 1 / 255
                     : root.card-menu ? 1
                     : root.settings-open;
                 interactive: !root.priming-menu && root.settings-shown && !root.closing && !root.launching;
@@ -2057,15 +2337,21 @@ export component Launcher inherits Window {
         // Crisp rounded card growing from tile bounds to fullscreen (or shrinking back),
         // matching tvOS 27 without blurry fog over the artwork.
         card := Rectangle {
+            // Keep the icon crisp (zero 6x upscaled pixelation) by showing the sleek dark card
+            // while fullscreen/large and revealing the pre-rounded banner as it approaches tile size.
             property <float> face-opacity: root.closing
-                ? (root.preparing-transition ? 1 / 65536 : 1 - clamp((root.transition-progress - 0.35) / 0.55, 0, 1))
+                ? 1 - clamp((root.transition-progress - 0.22) / 0.46, 0, 1)
                 : 1 - clamp((root.transition-progress - 0.25) / 0.50, 0, 1);
             x: root.launch-x * (1 - root.transition-progress);
             y: root.launch-y * (1 - root.transition-progress);
             width: root.launch-width * (1 - root.transition-progress) + root.width * root.transition-progress;
             height: root.launch-height * (1 - root.transition-progress) + root.height * root.transition-progress;
-            border-radius: root.transition-progress < 0.94 ? root.launch-height * 0.19 * (1 - root.transition-progress * root.transition-progress) : 0px;
-            clip: self.face-opacity > 0 && root.transition-progress < 0.90;
+            border-radius: root.transition-progress < 0.98
+                ? self.height * 0.19 * (1 - root.transition-progress * root.transition-progress * root.transition-progress * root.transition-progress)
+                : 0px;
+            // Banner apps already have pre-rounded G2 corners in launch-face (masks[4]),
+            // so only square fallback tiles need an RRect clip during expansion/collapse.
+            clip: root.launch-face.width == 0 && self.face-opacity > 0 && root.transition-progress < 0.75;
             background: self.face-opacity >= 1 ? transparent : #0e1014;
 
             // Direct opaque banner Image (zero FBO, zero Layer/Transform).
@@ -2098,6 +2384,35 @@ export component Launcher inherits Window {
             }
         }
         TouchArea { enabled: root.launching; }
+    }
+
+    if (root.switcher-open || root.switcher-cards.length > 0) && !root.switcher-home-capturing: AppSwitcher {
+        width: root.width;
+        height: root.height;
+        dp: root.design-pixel;
+        cards: root.switcher-cards;
+        active-card: root.switcher-active-card;
+        home-preview: root.switcher-home-preview;
+        focused: root.switcher-focused;
+        open: root.switcher-open;
+        launching: root.switcher-launching;
+        animating: root.switcher-animating;
+        open-p: root.switcher-open-p;
+        launch-p: root.switcher-launch-p;
+        scroll-pos: root.switcher-scroll-pos;
+        dismiss-p: root.switcher-dismiss-p;
+        home-bump: root.switcher-home-bump;
+        enable-motion: root.enable-motion;
+        light: root.light-theme;
+        home-tint: root.tint;
+        home-lower-tint: root.lower-tint;
+        accent-color: root.switcher-accent;
+        active-title: root.switcher-title;
+        active-is-home: root.switcher-active-is-home;
+        hint-text: root.copy-switcher-hint;
+        dismissing: root.switcher-dismissing;
+        dismiss-card: root.switcher-dismiss-card;
+        select-card(i) => { root.switcher-select(i); }
     }
 
     if !root.saver-on && root.setup-opacity>0: SetupScreen {

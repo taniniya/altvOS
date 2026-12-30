@@ -88,6 +88,10 @@ impl<'a> SkiaItemRenderer<'a> {
         }
     }
 
+    fn is_rotated(&self) -> bool {
+        !self.canvas.local_to_device_as_3x3().is_scale_translate()
+    }
+
     fn default_paint(&self) -> Option<skia_safe::Paint> {
         if self.current_state.alpha.approx_eq(&1.0) {
             None
@@ -343,18 +347,37 @@ impl<'a> SkiaItemRenderer<'a> {
             )]
         };
 
-        let _saved_canvas = self.pixel_align_origin_auto_restore();
+        let local_to_device = self.canvas.local_to_device_as_3x3();
+        let rotated = !local_to_device.is_scale_translate();
+        let scaled = !local_to_device.is_translate();
+        // Skip integer origin snapping for Smooth images so sliding/zooming tiles move
+        // continuously on subpixels without 1px jumps or pops across the zoom == 1.0 boundary.
+        let _saved_canvas = (item.rendering() == ImageRendering::Pixelated)
+            .then(|| self.pixel_align_origin_auto_restore())
+            .flatten();
+        // Anti-alias rotated images and actively zooming tile-sized alpha images so GPU zoom
+        // never snaps left/right edges independently, without adding GrAA overhead to the
+        // 23 translating tiles, Dock glass, Dock shadow, or fullscreen preview cards.
+        if rotated
+            || (scaled
+                && !skia_image.is_opaque()
+                && dest_rect.size.width <= 480.0
+                && dest_rect.size.height <= 360.0)
+        {
+            image_paint.get_or_insert_with(Default::default).set_anti_alias(true);
+        }
+        let full_bounds = skia_safe::IRect::from_wh(skia_image.width(), skia_image.height());
         for fit in fits {
-            self.canvas.save();
-
             let dst = to_skia_rect(&PhysicalRect::new(fit.offset, fit.size));
-            self.canvas.clip_rect(dst, None, None);
             let src = skia_safe::IRect::from_xywh(
                 skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                 skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
                 skia_image.width() * fit.clip_rect.size.width / source_size.width as i32,
                 skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
             );
+            if src.is_empty() || dst.is_empty() {
+                continue;
+            }
 
             let filter_mode: skia_safe::sampling_options::SamplingOptions =
                 match item.rendering() {
@@ -364,6 +387,8 @@ impl<'a> SkiaItemRenderer<'a> {
                 .into();
 
             if let Some(tiled_offset) = fit.tiled {
+                self.canvas.save();
+                self.canvas.clip_rect(dst, None, Some(rotated));
                 let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                     * Matrix::scale((
                         fit.source_to_target_x * source_size.width as f32
@@ -389,20 +414,20 @@ impl<'a> SkiaItemRenderer<'a> {
                     paint.set_shader(shader);
                     self.canvas.draw_paint(&paint);
                 }
+                self.canvas.restore();
             } else {
-                let transform =
-                    skia_safe::Matrix::rect_2_rect(skia_safe::Rect::from(src), dst, None)
-                        .unwrap_or_default();
-                self.canvas.concat(&transform);
-                self.canvas.draw_image_with_sampling_options(
-                    skia_image.clone(),
-                    skia_safe::Point::default(),
+                let paint = image_paint.clone().unwrap_or_default();
+                let src_rect = skia_safe::Rect::from(src);
+                let src_opt = (src != full_bounds)
+                    .then_some((&src_rect, skia_safe::canvas::SrcRectConstraint::Strict));
+                self.canvas.draw_image_rect_with_sampling_options(
+                    &skia_image,
+                    src_opt,
+                    dst,
                     filter_mode,
-                    image_paint.as_ref(),
+                    &paint,
                 );
             }
-
-            self.canvas.restore();
         }
     }
 
@@ -424,8 +449,13 @@ impl<'a> SkiaItemRenderer<'a> {
             }
             self.canvas.translate(skia_safe::Vector::from((layer.origin.x, layer.origin.y)));
             let _saved_canvas = self.pixel_align_origin_auto_restore();
+            let matrix = self.canvas.local_to_device_as_3x3();
+            let rotated = !matrix.is_scale_translate();
             if let Some(shader) = layer.composite {
                 let mut paint = self.default_paint().unwrap_or_default();
+                if rotated {
+                    paint.set_anti_alias(true);
+                }
                 paint.set_shader(shader);
                 self.canvas.draw_rect(
                     skia_safe::Rect::from_wh(layer.image.width() as f32, layer.image.height() as f32),
@@ -434,19 +464,23 @@ impl<'a> SkiaItemRenderer<'a> {
             } else {
                 // A settled card is copied 1:1. Linear sampling on that blit
                 // softens the poster; keep it only while a transform is active.
-                let matrix = self.canvas.local_to_device_as_3x3();
                 let scale_x = matrix.scale_x().hypot(matrix.skew_y());
                 let scale_y = matrix.scale_y().hypot(matrix.skew_x());
-                let filter = if (scale_x - 1.).abs() < 0.001 && (scale_y - 1.).abs() < 0.001 {
-                    skia_safe::FilterMode::Nearest
-                } else {
-                    skia_safe::FilterMode::Linear
-                };
+                let filter =
+                    if !rotated && (scale_x - 1.).abs() < 0.001 && (scale_y - 1.).abs() < 0.001 {
+                        skia_safe::FilterMode::Nearest
+                    } else {
+                        skia_safe::FilterMode::Linear
+                    };
+                let mut paint = self.default_paint();
+                if rotated {
+                    paint.get_or_insert_with(Default::default).set_anti_alias(true);
+                }
                 self.canvas.draw_image_with_sampling_options(
                     layer.image,
                     skia_safe::Point::default(),
                     filter,
-                    self.default_paint().as_ref(),
+                    paint.as_ref(),
                 );
             }
             RenderingResult::ContinueRenderingWithoutChildren
@@ -606,7 +640,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 return;
             }
         }
-        let paint = match self.brush_to_paint(
+        let mut paint = match self.brush_to_paint(
             background,
             geometry.width_length(),
             geometry.height_length(),
@@ -614,6 +648,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             Some(paint) => paint,
             None => return,
         };
+        if self.is_rotated() {
+            paint.set_anti_alias(true);
+        }
         self.canvas.draw_rect(to_skia_rect(&geometry), &paint);
     }
 
@@ -668,13 +705,14 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             (background_rect, border_rect)
         };
 
+        let rotated = self.is_rotated();
         if let Some(mut fill_paint) = self.brush_to_paint(
             rect.background(),
             geometry.width_length(),
             geometry.height_length(),
         ) {
             fill_paint.set_style(skia_safe::PaintStyle::Fill);
-            if !background_rect.is_rect() {
+            if !background_rect.is_rect() || rotated {
                 fill_paint.set_anti_alias(true);
             }
             self.canvas.draw_rrect(background_rect, &fill_paint);
@@ -686,7 +724,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         {
             border_paint.set_style(skia_safe::PaintStyle::Stroke);
             border_paint.set_stroke_width(border_width.get());
-            if !border_rect.is_rect() {
+            if !border_rect.is_rect() || rotated {
                 border_paint.set_anti_alias(true);
             }
             self.canvas.draw_rrect(border_rect, &border_paint);
@@ -969,8 +1007,17 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         adjust_rect_and_border_for_inner_drawing(&mut rect, &mut border_width);
 
         let radius = radius * self.scale_factor;
-        let rounded_rect = to_skia_rrect(&rect, &radius);
-        self.canvas.clip_rrect(rounded_rect, None, true);
+        if !self.is_rotated()
+            && radius.top_left == 0.
+            && radius.top_right == 0.
+            && radius.bottom_left == 0.
+            && radius.bottom_right == 0.
+        {
+            self.canvas.clip_rect(to_skia_rect(&rect), None, Some(false));
+        } else {
+            let rounded_rect = to_skia_rrect(&rect, &radius);
+            self.canvas.clip_rrect(rounded_rect, None, true);
+        }
         self.canvas.local_clip_bounds().is_some()
     }
 

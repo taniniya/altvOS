@@ -13,9 +13,9 @@ uniform vec3 dimColor;
 
 void main() {
 #ifdef ARTWORK
-    // At full opacity the tint contributes nothing. Keep the texture
-    // lookup outside the branch so derivatives remain well defined.
-    vec3 art = texture(artwork, vec2(uv.x, 1.-uv.y)).rgb;
+    // At full opacity the tint contributes nothing. Pin to mip 0 so 1080p
+    // wallpapers and brand backdrops never blend mip 1 under linear-mipmap filtering.
+    vec3 art = textureLod(artwork, vec2(uv.x, 1.-uv.y), 0.).rgb;
     if (first.a == 1.) {
         color = vec4(art, 1.);
         return;

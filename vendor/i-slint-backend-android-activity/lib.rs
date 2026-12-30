@@ -102,7 +102,7 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
         // altvOS: account for rendering and swap time in the 60 Hz frame budget.
         // The looper can still wake immediately on input. Never spin without a draw.
         let mut last_draw = None::<std::time::Instant>;
-        let mut trim_at = None::<std::time::Instant>;
+        let mut trim_at = None::<(std::time::Instant, bool)>;
         loop {
             let mut timeout = i_slint_core::platform::duration_until_next_timer_update();
             // AfterRendering may request another frame after Slint's animation
@@ -118,7 +118,7 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
                     None => frame_duration,
                 })
             }
-            if let Some(deadline) = trim_at {
+            if let Some((deadline, _)) = trim_at {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 timeout = Some(timeout.map_or(left, |t| t.min(left)));
             }
@@ -126,8 +126,19 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             self.app.poll_events(timeout, |e| {
                 i_slint_core::platform::update_timers_and_animations();
                 r = self.window.process_event(&e);
-                if matches!(&e, android_activity::PollEvent::Main(android_activity::MainEvent::Stop)) {
-                    trim_at = Some(std::time::Instant::now() + Duration::from_millis(300));
+                match &e {
+                    android_activity::PollEvent::Main(android_activity::MainEvent::Stop) => {
+                        trim_at = Some((std::time::Instant::now() + Duration::from_millis(300), true));
+                    }
+                    android_activity::PollEvent::Main(
+                        android_activity::MainEvent::Start
+                        | android_activity::MainEvent::Resume { .. },
+                    ) => {
+                        if trim_at.is_some_and(|(_, bg)| bg) {
+                            trim_at = None;
+                        }
+                    }
+                    _ => {}
                 }
                 if let Some(event_listener) = &self.event_listener {
                     event_listener(&e)
@@ -139,14 +150,19 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             if self.window.pending_redraw.take() {
                 last_draw = Some(std::time::Instant::now());
                 self.window.do_render()?;
-                trim_at = Some(std::time::Instant::now() + Duration::from_millis(750));
-            } else if trim_at.is_some_and(|t| std::time::Instant::now() >= t) {
+                trim_at = Some((std::time::Instant::now() + Duration::from_millis(750), false));
+            } else if let Some((deadline, background)) = trim_at
+                && std::time::Instant::now() >= deadline
+            {
                 trim_at = None;
-                self.window.renderer.trim_idle();
-                // Bionic M_PURGE returns unused allocator pages. On Android 8
-                // the unsupported option is ignored. Never run during a frame.
-                unsafe extern "C" { fn mallopt(option: i32, value: i32) -> i32; }
-                unsafe { mallopt(-101, 0); }
+                if background {
+                    self.window.renderer.trim_background();
+                    // Bionic M_PURGE returns unused allocator pages when stopped in background.
+                    unsafe extern "C" { fn mallopt(option: i32, value: i32) -> i32; }
+                    unsafe { mallopt(-101, 0); }
+                } else {
+                    self.window.renderer.trim_idle();
+                }
             }
         }
         Ok(())

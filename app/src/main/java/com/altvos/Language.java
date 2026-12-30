@@ -1049,6 +1049,7 @@ private static HashMap<String, String> ja() {
         put(m, "section.storage", "ХРАНИЛИЩЕ");
         put(m, "section.installed", "ПРИЛОЖЕНИЯ");
         put(m, "settings.shelf_recs", "Рекомендации Top Shelf");
+        put(m, "settings.brands", "Фирменные фоны приложений");
         put(m, "settings.glass", "Стеклянная панель Dock");
         put(m, "settings.zoom", "Увеличение плиток");
         put(m, "settings.glow", "Подсветка иконок");
@@ -1093,6 +1094,12 @@ private static HashMap<String, String> ja() {
         put(m, "settings.home_override", "Перехват кнопки «Домой»");
         put(m, "settings.mouse_mode", "Режим мыши (микрофон + OK)");
         put(m, "settings.home_override_service", "Нужна служба");
+        put(m, "settings.app_switcher", "Переключатель приложений");
+        put(m, "settings.usage_access", "История использования");
+        put(m, "settings.open_switcher", "Открыть переключатель");
+        put(m, "settings.clear_switcher_cache", "Очистить кеш превью");
+        put(m, "switcher.home", "Домой");
+        put(m, "switcher.hint", "закрыть  ·  OK открыть");
         put(m, "settings.setup", "Мастер первоначальной настройки");
         put(m, "settings.auto_updates", "Автопроверка обновлений altvOS");
         put(m, "settings.check_updates", "Проверить обновления");
@@ -1460,6 +1467,7 @@ private static HashMap<String, String> ja() {
         put(m, "section.storage", "STORAGE");
         put(m, "section.installed", "INSTALLED");
         put(m, "settings.shelf_recs", "Top Shelf Recommendations");
+        put(m, "settings.brands", "App Brand Backdrops");
         put(m, "settings.glass", "Dock Glass Panel");
         put(m, "settings.zoom", "Tile Zoom");
         put(m, "settings.glow", "Icon Highlight");
@@ -1504,6 +1512,12 @@ private static HashMap<String, String> ja() {
         put(m, "settings.home_override", "Override Home Button");
         put(m, "settings.mouse_mode", "Mouse Mode (Mic + OK)");
         put(m, "settings.home_override_service", "Enable Service");
+        put(m, "settings.app_switcher", "App Switcher");
+        put(m, "settings.usage_access", "Usage Access");
+        put(m, "settings.open_switcher", "Open App Switcher");
+        put(m, "settings.clear_switcher_cache", "Clear Preview Cache");
+        put(m, "switcher.home", "Home");
+        put(m, "switcher.hint", "close  ·  OK open");
         put(m, "settings.setup", "Setup Assistant");
         put(m, "settings.auto_updates", "Automatically Check for altvOS Updates");
         put(m, "settings.check_updates", "Check for Updates");
@@ -1871,6 +1885,7 @@ private static HashMap<String, String> ja() {
         put(m, "section.storage", "存储空间");
         put(m, "section.installed", "已安装");
         put(m, "settings.shelf_recs", "Top Shelf 推荐");
+        put(m, "settings.brands", "应用品牌背景");
         put(m, "settings.glass", "Dock 玻璃面板");
         put(m, "settings.zoom", "磁贴放大");
         put(m, "settings.glow", "图标高光");
@@ -1915,6 +1930,12 @@ private static HashMap<String, String> ja() {
         put(m, "settings.home_override", "接管主页键");
         put(m, "settings.mouse_mode", "鼠标模式（麦克风 + 确定）");
         put(m, "settings.home_override_service", "需要开启服务");
+        put(m, "settings.app_switcher", "应用切换器");
+        put(m, "settings.usage_access", "使用情况访问权限");
+        put(m, "settings.open_switcher", "打开应用切换器");
+        put(m, "settings.clear_switcher_cache", "清除预览缓存");
+        put(m, "switcher.home", "主屏幕");
+        put(m, "switcher.hint", "关闭  ·  OK 打开");
         put(m, "settings.setup", "初始设置助理");
         put(m, "settings.auto_updates", "自动检查 altvOS 更新");
         put(m, "settings.check_updates", "检查更新");
@@ -2282,6 +2303,7 @@ private static HashMap<String, String> ja() {
         put(m, "section.storage", "儲存空間");
         put(m, "section.installed", "已安裝");
         put(m, "settings.shelf_recs", "Top Shelf 推薦");
+        put(m, "settings.brands", "應用程式品牌背景");
         put(m, "settings.glass", "Dock 玻璃面板");
         put(m, "settings.zoom", "圖磚放大");
         put(m, "settings.glow", "圖示高光");
@@ -2325,6 +2347,12 @@ private static HashMap<String, String> ja() {
         put(m, "settings.home", "主畫面");
         put(m, "settings.home_override", "接管主頁鍵");
         put(m, "settings.home_override_service", "需要開啟服務");
+        put(m, "settings.app_switcher", "應用程式切換器");
+        put(m, "settings.usage_access", "使用情況存取權");
+        put(m, "settings.open_switcher", "開啟應用程式切換器");
+        put(m, "settings.clear_switcher_cache", "清除預覽快取");
+        put(m, "switcher.home", "主畫面");
+        put(m, "switcher.hint", "關閉  ·  OK 開啟");
         put(m, "settings.setup", "初始設定輔助程式");
         put(m, "settings.auto_updates", "自動檢查 altvOS 更新");
         put(m, "settings.check_updates", "檢查更新");
@@ -2692,6 +2720,7 @@ private static HashMap<String, String> ja() {
         put(m, "section.storage", "التخزين");
         put(m, "section.installed", "المثبتة");
         put(m, "settings.shelf_recs", "توصيات Top Shelf");
+        put(m, "settings.brands", "خلفيات علامات التطبيقات");
         put(m, "settings.glass", "لوحة Dock الزجاجية");
         put(m, "settings.zoom", "تكبير البلاطات");
         put(m, "settings.glow", "إضاءة الأيقونات");
@@ -2735,6 +2764,12 @@ private static HashMap<String, String> ja() {
         put(m, "settings.home", "الشاشة الرئيسية");
         put(m, "settings.home_override", "تجاوز زر الشاشة الرئيسية");
         put(m, "settings.home_override_service", "تفعيل الخدمة");
+        put(m, "settings.app_switcher", "مبدّل التطبيقات");
+        put(m, "settings.usage_access", "الوصول إلى الاستخدام");
+        put(m, "settings.open_switcher", "فتح مبدّل التطبيقات");
+        put(m, "settings.clear_switcher_cache", "مسح ذاكرة المعاينات");
+        put(m, "switcher.home", "الشاشة الرئيسية");
+        put(m, "switcher.hint", "إغلاق  ·  OK فتح");
         put(m, "settings.setup", "مساعد الإعداد");
         put(m, "settings.auto_updates", "التحقق تلقائيًا من تحديثات altvOS");
         put(m, "settings.check_updates", "التحقق من التحديثات");
