@@ -7,7 +7,7 @@ use jni::{
     objects::{GlobalRef, JIntArray, JObject, JObjectArray, JString, JValue},
 };
 use slint::android::android_activity::{AndroidApp, MainEvent, PollEvent};
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::folders::{BACKDROP_H, BACKDROP_W, Entry, Folder, Layout, render_folder_backdrop};
 use crate::grid::{EditMode, Focus};
