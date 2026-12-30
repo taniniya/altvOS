@@ -34,8 +34,9 @@ android {
         applicationId = "com.altvos"
         minSdk = minimumAndroidApi
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.8.6"
+<<<<<<< HEAD
+        versionCode = 27
+        versionName = "0.8.7"
     }
 
     compileOptions {
@@ -60,6 +61,7 @@ android {
                 "META-INF/versions/**",
             )
         }
+
     }
 
     splits {
