@@ -25,12 +25,17 @@ component CardSurface inherits Rectangle {
     in property <length> corner-radius: 22 * root.dp;
     in property <bool> rounded: true;
     in property <bool> is-center: false;
+    // -1 = left peek (only left edge visible), +1 = right peek (only right edge visible), 0 = center (both sides)
+    in property <int> clip-side: 0;
+    in property <float> card-alpha: 1;
     in property <float> dim: 0;
 
     property <bool> has-img: root.card.is-home
         ? root.home-preview.width > 0
         : (root.card.has-preview && root.card.preview.width > 0);
     property <image> img: root.card.is-home ? root.home-preview : root.card.preview;
+    // Overlap adjacent opaque strips by 1 dp to hide fractional subpixel cracks; drop overlap when fading.
+    property <length> ov: root.card-alpha < 0.999 ? 0px : 1 * root.dp;
 
     border-radius: root.rounded && !root.has-img ? root.corner-radius : 0px;
     clip: root.rounded && !root.has-img;
@@ -38,26 +43,25 @@ component CardSurface inherits Rectangle {
         ? transparent
         : (root.card.is-home
             ? (root.light ? #cfd5e0 : #161922)
-            : root.card.color.darker(0.85));
+            : root.card.color.darker(0.85)).with-alpha(root.card-alpha);
 
-    // Static 3-band hardware-scissor layout for ALL image cards (center and side peeks):
-    // middle ~94% uses free glScissor, and the top/bottom rounded caps clip compact 2*R rects
-    // directly in screen space (scale = 1.0) so Skia's RRect mask cache stays hot on GLES 2.
-    // Band 1 (middle): middle 94.2% when rounded, full 100% unclipped opaque quad when expanded.
+    // Unclipped full-card quad when expanding/collapsing toward fullscreen (!rounded).
+    // Kept static via `visible` (never dynamic `if` on `rounded`) so crossing hero-blend == 0.28
+    // mid-OPEN never tears down/rebuilds item subtrees or causes a mid-animation hitch.
     Rectangle {
-        visible: root.has-img;
+        visible: root.has-img && !root.rounded;
         x: 0px;
-        y: root.rounded ? root.corner-radius : 0px;
+        y: 0px;
         width: parent.width;
-        height: root.rounded ? max(0px, parent.height - root.corner-radius * 2) : parent.height;
-        clip: root.rounded;
+        height: parent.height;
         Image {
             x: 0px;
-            y: root.rounded ? -root.corner-radius : 0px;
+            y: 0px;
             width: parent.width;
-            height: root.height;
+            height: parent.height;
             source: root.img;
             image-fit: cover;
+            opacity: root.card-alpha;
         }
         Rectangle {
             visible: root.dim > 0.005;
@@ -65,74 +69,231 @@ component CardSurface inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            background: black.with-alpha(root.dim);
+            background: black.with-alpha(root.dim * root.card-alpha);
         }
     }
 
-    // Band 2 (top cap): top 22 dp rounded cap (+1 dp overlap with Band 1 eliminates fractional seams).
+    // Corner-only RRect layout when rounded:
+    // ~97% of the card draws via free rectangular hardware scissor (center + visible side strip),
+    // and only 2 (side peeks) or 4 (center) tiny 22×22 dp corner squares use analytic RRect clips
+    // (59× fewer RRect pixels per frame than full-width top/bottom caps).
+    // 1. Center vertical strip [R .. W - R]: covers top, middle, and bottom cleanly.
     Rectangle {
+        visible: root.has-img && root.rounded;
+        x: root.corner-radius;
+        y: 0px;
+        width: max(0px, parent.width - root.corner-radius * 2);
+        height: parent.height;
+        clip: true;
+        Image {
+            x: -root.corner-radius;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            source: root.img;
+            image-fit: cover;
+            opacity: root.card-alpha;
+        }
+        Rectangle {
+            visible: root.dim > 0.005;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: black.with-alpha(root.dim * root.card-alpha);
+        }
+    }
+
+    // 2. Left middle strip [0 .. R] (center + left cards only; hidden behind occluder on right cards).
+    if root.clip-side <= 0: Rectangle {
+        visible: root.has-img && root.rounded;
+        x: 0px;
+        y: root.corner-radius;
+        width: root.corner-radius + root.ov;
+        height: max(0px, parent.height - root.corner-radius * 2);
+        clip: true;
+        Image {
+            x: 0px;
+            y: -root.corner-radius;
+            width: root.width;
+            height: root.height;
+            source: root.img;
+            image-fit: cover;
+            opacity: root.card-alpha;
+        }
+        Rectangle {
+            visible: root.dim > 0.005;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: black.with-alpha(root.dim * root.card-alpha);
+        }
+    }
+
+    // 3. Right middle strip [W - R .. W] (center + right cards only).
+    if root.clip-side >= 0: Rectangle {
+        visible: root.has-img && root.rounded;
+        x: parent.width - root.corner-radius - root.ov;
+        y: root.corner-radius;
+        width: root.corner-radius + root.ov;
+        height: max(0px, parent.height - root.corner-radius * 2);
+        clip: true;
+        Image {
+            x: -(root.width - root.corner-radius - root.ov);
+            y: -root.corner-radius;
+            width: root.width;
+            height: root.height;
+            source: root.img;
+            image-fit: cover;
+            opacity: root.card-alpha;
+        }
+        Rectangle {
+            visible: root.dim > 0.005;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: black.with-alpha(root.dim * root.card-alpha);
+        }
+    }
+
+    // 4a. Top-Left 22×22 dp corner square (center + left cards only).
+    if root.clip-side <= 0: Rectangle {
         visible: root.has-img && root.rounded;
         x: 0px;
         y: 0px;
-        width: parent.width;
-        height: root.corner-radius + 1 * root.dp;
+        width: root.corner-radius + root.ov;
+        height: root.corner-radius + root.ov;
         clip: true;
         Rectangle {
             x: 0px;
             y: 0px;
-            width: parent.width;
+            width: root.corner-radius * 2 + 4 * root.dp;
             height: root.corner-radius * 2 + 4 * root.dp;
             border-radius: root.corner-radius;
             clip: true;
             Image {
                 x: 0px;
                 y: 0px;
-                width: parent.width;
+                width: root.width;
                 height: root.height;
                 source: root.img;
                 image-fit: cover;
+                opacity: root.card-alpha;
             }
             Rectangle {
                 visible: root.dim > 0.005;
                 x: 0px;
                 y: 0px;
-                width: parent.width;
-                height: root.corner-radius + 1 * root.dp;
-                background: black.with-alpha(root.dim);
+                width: root.corner-radius + root.ov;
+                height: root.corner-radius + root.ov;
+                background: black.with-alpha(root.dim * root.card-alpha);
             }
         }
     }
 
-    // Band 3 (bottom cap): bottom 22 dp rounded cap (+1 dp overlap with Band 1 eliminates fractional seams).
-    Rectangle {
+    // 4b. Bottom-Left 22×22 dp corner square (center + left cards only).
+    if root.clip-side <= 0: Rectangle {
         visible: root.has-img && root.rounded;
         x: 0px;
-        y: parent.height - root.corner-radius - 1 * root.dp;
-        width: parent.width;
-        height: root.corner-radius + 1 * root.dp;
+        y: parent.height - root.corner-radius - root.ov;
+        width: root.corner-radius + root.ov;
+        height: root.corner-radius + root.ov;
         clip: true;
         Rectangle {
             x: 0px;
-            y: -(root.corner-radius + 3 * root.dp);
-            width: parent.width;
+            y: -(root.corner-radius + 4 * root.dp - root.ov);
+            width: root.corner-radius * 2 + 4 * root.dp;
             height: root.corner-radius * 2 + 4 * root.dp;
             border-radius: root.corner-radius;
             clip: true;
             Image {
                 x: 0px;
                 y: -(root.height - root.corner-radius * 2 - 4 * root.dp);
-                width: parent.width;
+                width: root.width;
                 height: root.height;
                 source: root.img;
                 image-fit: cover;
+                opacity: root.card-alpha;
             }
             Rectangle {
                 visible: root.dim > 0.005;
                 x: 0px;
-                y: root.corner-radius + 3 * root.dp;
-                width: parent.width;
-                height: root.corner-radius + 1 * root.dp;
-                background: black.with-alpha(root.dim);
+                y: root.corner-radius + 4 * root.dp - root.ov;
+                width: root.corner-radius + root.ov;
+                height: root.corner-radius + root.ov;
+                background: black.with-alpha(root.dim * root.card-alpha);
+            }
+        }
+    }
+
+    // 4c. Top-Right 22×22 dp corner square (center + right cards only).
+    if root.clip-side >= 0: Rectangle {
+        visible: root.has-img && root.rounded;
+        x: parent.width - root.corner-radius - root.ov;
+        y: 0px;
+        width: root.corner-radius + root.ov;
+        height: root.corner-radius + root.ov;
+        clip: true;
+        Rectangle {
+            x: -(root.corner-radius + 4 * root.dp - root.ov);
+            y: 0px;
+            width: root.corner-radius * 2 + 4 * root.dp;
+            height: root.corner-radius * 2 + 4 * root.dp;
+            border-radius: root.corner-radius;
+            clip: true;
+            Image {
+                x: -(root.width - root.corner-radius * 2 - 4 * root.dp);
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                source: root.img;
+                image-fit: cover;
+                opacity: root.card-alpha;
+            }
+            Rectangle {
+                visible: root.dim > 0.005;
+                x: root.corner-radius + 4 * root.dp - root.ov;
+                y: 0px;
+                width: root.corner-radius + root.ov;
+                height: root.corner-radius + root.ov;
+                background: black.with-alpha(root.dim * root.card-alpha);
+            }
+        }
+    }
+
+    // 4d. Bottom-Right 22×22 dp corner square (center + right cards only).
+    if root.clip-side >= 0: Rectangle {
+        visible: root.has-img && root.rounded;
+        x: parent.width - root.corner-radius - root.ov;
+        y: parent.height - root.corner-radius - root.ov;
+        width: root.corner-radius + root.ov;
+        height: root.corner-radius + root.ov;
+        clip: true;
+        Rectangle {
+            x: -(root.corner-radius + 4 * root.dp - root.ov);
+            y: -(root.corner-radius + 4 * root.dp - root.ov);
+            width: root.corner-radius * 2 + 4 * root.dp;
+            height: root.corner-radius * 2 + 4 * root.dp;
+            border-radius: root.corner-radius;
+            clip: true;
+            Image {
+                x: -(root.width - root.corner-radius * 2 - 4 * root.dp);
+                y: -(root.height - root.corner-radius * 2 - 4 * root.dp);
+                width: root.width;
+                height: root.height;
+                source: root.img;
+                image-fit: cover;
+                opacity: root.card-alpha;
+            }
+            Rectangle {
+                visible: root.dim > 0.005;
+                x: root.corner-radius + 4 * root.dp - root.ov;
+                y: root.corner-radius + 4 * root.dp - root.ov;
+                width: root.corner-radius + root.ov;
+                height: root.corner-radius + root.ov;
+                background: black.with-alpha(root.dim * root.card-alpha);
             }
         }
     }
@@ -142,8 +303,8 @@ component CardSurface inherits Rectangle {
         width: parent.width;
         height: parent.height;
         background: root.light
-            ? @linear-gradient(155deg, #dfe4ee, #c5cddc 55%, #d6dce8)
-            : @linear-gradient(155deg, root.home-tint.darker(0.20), root.home-lower-tint.darker(0.55) 55%, #12151d);
+            ? @linear-gradient(155deg, #dfe4ee.with-alpha(root.card-alpha), #c5cddc.with-alpha(root.card-alpha) 55%, #d6dce8.with-alpha(root.card-alpha))
+            : @linear-gradient(155deg, root.home-tint.darker(0.20).with-alpha(root.card-alpha), root.home-lower-tint.darker(0.55).with-alpha(root.card-alpha) 55%, #12151d.with-alpha(root.card-alpha));
 
         Rectangle {
             width: parent.height * 0.24;
@@ -151,7 +312,7 @@ component CardSurface inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.height * 0.24;
-            background: @linear-gradient(150deg, #4b8bff, #1f55d6);
+            background: @linear-gradient(150deg, #4b8bff.with-alpha(root.card-alpha), #1f55d6.with-alpha(root.card-alpha));
             Path {
                 width: parent.width * 0.52;
                 height: parent.height * 0.52;
@@ -159,7 +320,7 @@ component CardSurface inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 viewbox-width: 24;
                 viewbox-height: 24;
-                stroke: white;
+                stroke: white.with-alpha(root.card-alpha);
                 stroke-width: 2.1px;
                 stroke-line-cap: round;
                 stroke-line-join: round;
@@ -173,7 +334,7 @@ component CardSurface inherits Rectangle {
     if !root.card.is-home && !root.has-img: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: @linear-gradient(140deg, root.card.color.brighter(0.16), root.card.color.darker(0.95) 62%, #0c0f16);
+        background: @linear-gradient(140deg, root.card.color.brighter(0.16).with-alpha(root.card-alpha), root.card.color.darker(0.95).with-alpha(root.card-alpha) 62%, #0c0f16.with-alpha(root.card-alpha));
 
         if root.card.icon.width > 0: Rectangle {
             width: root.card.banner ? parent.width * 0.34 : parent.height * 0.32;
@@ -181,18 +342,19 @@ component CardSurface inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.height * 0.19;
-            clip: true;
-            background: root.card.banner ? transparent : root.card.color.darker(0.2);
+            clip: !root.card.banner;
+            background: root.card.banner ? transparent : root.card.color.darker(0.2).with-alpha(root.card-alpha);
             Image {
                 source: root.card.icon;
                 width: parent.width;
                 height: parent.height;
                 image-fit: root.card.banner ? cover : contain;
+                opacity: root.card-alpha;
             }
         }
         if root.card.icon.width == 0: Text {
             text: root.card.title;
-            color: white;
+            color: white.with-alpha(root.card-alpha);
             font-size: parent.height * 0.085;
             font-weight: 600;
             horizontal-alignment: center;
@@ -208,7 +370,7 @@ component CardSurface inherits Rectangle {
     if !root.has-img && root.dim > 0.005: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: black.with-alpha(root.dim);
+        background: black.with-alpha(root.dim * root.card-alpha);
     }
 }
 
@@ -227,6 +389,7 @@ component DeckSlot inherits Rectangle {
     in property <float> launch-p: 0;
     in property <float> full-p: 0;
     in property <float> home-bump: 0;
+    in property <float> card-alpha: 1;
     in property <bool> animating: false;
     in property <bool> interactive: false;
     in property <color> home-tint;
@@ -307,6 +470,8 @@ component DeckSlot inherits Rectangle {
             corner-radius: 22 * root.dp;
             rounded: root.hero-blend < 0.28;
             is-center: root.is-center;
+            clip-side: root.clip-side;
+            card-alpha: root.card-alpha;
             dim: root.stack-dim * (1 - root.hero-blend);
         }
 
@@ -318,7 +483,7 @@ component DeckSlot inherits Rectangle {
             border-radius: 22 * root.dp;
             background: transparent;
             border-width: 1px;
-            border-color: white.with-alpha(0.14);
+            border-color: white.with-alpha(0.14 * root.card-alpha);
         }
     }
 
@@ -334,10 +499,10 @@ component ActiveAppIcon inherits Rectangle {
     width: (root.card.banner && !root.card.is-home) ? 64 * root.dp : 40 * root.dp;
     height: 40 * root.dp;
     border-radius: 10 * root.dp;
-    clip: true;
+    clip: root.card.is-home || !root.card.banner || root.card.icon.width == 0;
     background: root.card.is-home
         ? @linear-gradient(150deg, #4b8bff, #1f55d6)
-        : root.card.banner ? #161922 : root.card.color;
+        : (root.card.banner && root.card.icon.width > 0) ? transparent : root.card.color;
 
     if root.card.is-home: Path {
         width: 22 * root.dp;
@@ -404,18 +569,18 @@ export component AppSwitcher inherits Rectangle {
     property <int> idx-c0: root.anchor;
 
     property <bool> fade-close: !root.open && !root.active-is-home && !root.launching;
+    property <float> fade-alpha: root.fade-close ? root.open-p : 1;
     property <float> full-p: root.fade-close ? 0 : max(1 - root.open-p, root.launch-p);
     // Slint Color::mix(other, f) = self * f + other * (1 - f) -> 86% deep charcoal + 14% app tint.
     property <color> backdrop-color: #0b0d13.mix(root.accent-color, 0.86);
-    opacity: root.fade-close ? root.open-p : 1;
 
-    // 100% opaque fast-fill backdrop (switcher-opaque skips the live Home grid underneath)
+    // 100% opaque fast-fill backdrop (fades directly via alpha on fade-close with zero 1080p FBO).
     Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        background: root.backdrop-color;
+        background: root.backdrop-color.with-alpha(root.fade-alpha);
     }
 
     // 5 fixed depth-sorted slots with exact occlusion clipping:
@@ -432,6 +597,7 @@ export component AppSwitcher inherits Rectangle {
         launch-p: root.launch-p;
         full-p: root.full-p;
         home-bump: root.home-bump;
+        card-alpha: root.fade-alpha;
         animating: root.animating;
         interactive: root.open && !root.launching;
         home-tint: root.home-tint;
@@ -452,6 +618,7 @@ export component AppSwitcher inherits Rectangle {
         launch-p: root.launch-p;
         full-p: root.full-p;
         home-bump: root.home-bump;
+        card-alpha: root.fade-alpha;
         animating: root.animating;
         interactive: root.open && !root.launching;
         home-tint: root.home-tint;
@@ -472,6 +639,7 @@ export component AppSwitcher inherits Rectangle {
         launch-p: root.launch-p;
         full-p: root.full-p;
         home-bump: root.home-bump;
+        card-alpha: root.fade-alpha;
         animating: root.animating;
         interactive: root.open && !root.launching;
         home-tint: root.home-tint;
@@ -492,6 +660,7 @@ export component AppSwitcher inherits Rectangle {
         launch-p: root.launch-p;
         full-p: root.full-p;
         home-bump: root.home-bump;
+        card-alpha: root.fade-alpha;
         animating: root.animating;
         interactive: root.open && !root.launching;
         home-tint: root.home-tint;
@@ -512,6 +681,7 @@ export component AppSwitcher inherits Rectangle {
         launch-p: root.launch-p;
         full-p: root.full-p;
         home-bump: root.home-bump;
+        card-alpha: root.fade-alpha;
         animating: root.animating;
         interactive: root.open && !root.launching;
         home-tint: root.home-tint;
@@ -522,6 +692,7 @@ export component AppSwitcher inherits Rectangle {
     }
 
     // Dismissed card flying upward simultaneously as remaining cards glide into place
+    // (direct card-alpha eliminates the 1360×765 save_layer_alpha FBO).
     if root.dismissing: Rectangle {
         property <float> fly-y: -940 * root.dismiss-p;
         property <float> fly-scale: 1 - 0.08 * root.dismiss-p;
@@ -529,7 +700,6 @@ export component AppSwitcher inherits Rectangle {
         height: 765 * root.dp;
         x: (960 - 680) * root.dp;
         y: (116.5 + self.fly-y) * root.dp;
-        opacity: clamp(1 - root.dismiss-p * 1.15, 0, 1);
 
         CardSurface {
             width: parent.width;
@@ -542,17 +712,20 @@ export component AppSwitcher inherits Rectangle {
             light: root.light;
             dp: root.dp;
             rounded: true;
+            clip-side: 0;
+            card-alpha: clamp(1 - root.dismiss-p * 1.15, 0, 1) * root.fade-alpha;
             dim: 0;
         }
     }
 
-    // Option A: unified active-app icon + title bar cleanly below the hero card
-    if root.full-p < 0.65: Rectangle {
+    // Option A: unified active-app icon + title bar cleanly below the hero card.
+    // Per-leaf alpha + cached 64×40 icon layer avoids a 1920×136 save_layer_alpha FBO on OPEN/LAUNCH.
+    if root.full-p < 0.65: bar := Rectangle {
+        property <float> bar-alpha: clamp(1 - root.full-p * 1.6, 0, 1) * root.fade-alpha;
         x: 0px;
         y: 924 * root.dp;
         width: parent.width;
         height: 136 * root.dp;
-        opacity: clamp(1 - root.full-p * 1.6, 0, 1);
 
         HorizontalLayout {
             y: 4 * root.dp;
@@ -561,16 +734,24 @@ export component AppSwitcher inherits Rectangle {
             alignment: center;
             spacing: 14 * root.dp;
 
-            ActiveAppIcon {
-                card: root.active-card;
-                dp: root.dp;
+            Rectangle {
+                width: (root.active-card.banner && !root.active-card.is-home) ? 64 * root.dp : 40 * root.dp;
+                height: 40 * root.dp;
+                opacity: bar.bar-alpha;
+                ActiveAppIcon {
+                    cache-rendering-hint: root.animating || root.fade-close;
+                    card: root.active-card;
+                    dp: root.dp;
+                }
             }
             Text {
                 text: root.active-title;
-                color: #fffffff5;
+                color: #ffffff.with-alpha(0.96 * bar.bar-alpha);
                 font-size: 32 * root.dp;
                 font-weight: 600;
                 vertical-alignment: center;
+                max-width: 1400 * root.dp;
+                overflow: elide;
             }
         }
 
@@ -590,7 +771,7 @@ export component AppSwitcher inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    stroke: #ffffff88;
+                    stroke: #ffffff.with-alpha(0.53 * bar.bar-alpha);
                     stroke-width: 1.9 * root.dp;
                     stroke-line-cap: round;
                     stroke-line-join: round;
@@ -600,10 +781,12 @@ export component AppSwitcher inherits Rectangle {
             }
             Text {
                 text: root.hint-text;
-                color: #ffffff88;
+                color: #ffffff.with-alpha(0.53 * bar.bar-alpha);
                 font-size: 18 * root.dp;
                 font-weight: 400;
                 vertical-alignment: center;
+                max-width: 1600 * root.dp;
+                overflow: elide;
             }
         }
     }

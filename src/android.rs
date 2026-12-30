@@ -96,6 +96,15 @@ fn discard_asset(asset: &'static [u8]) {
     }
 }
 
+pub(super) struct RawApp {
+    pub package: String,
+    pub activity: String,
+    pub category: String,
+    pub title: String,
+    pub revision: i64,
+    pub entry: GlobalRef,
+}
+
 struct App {
     package: String,
     activity: String,
@@ -107,6 +116,73 @@ struct App {
     entry: GlobalRef,
     revision: i64,
     color: Color,
+}
+
+fn layout_from_raw(raw: Vec<RawApp>, order: &str) -> Layout<App> {
+    let mut apps: Vec<App> = raw
+        .into_iter()
+        .map(|r| App {
+            package: r.package,
+            activity: r.activity,
+            category: r.category,
+            title: r.title,
+            icon: Image::default(),
+            loaded: false,
+            id: 0,
+            entry: r.entry,
+            revision: r.revision,
+            color: Color::from_rgb_u8(40, 54, 76),
+        })
+        .collect();
+    apps.sort_by_cached_key(|app| (app.title.to_lowercase(), app.package.clone()));
+    Layout::split(apps, order, COLUMNS, Some(settings::PACKAGE), |a| &a.package)
+}
+
+fn apply_recent_order(layout: &mut Layout<App>, recent: &str) {
+    let dock = COLUMNS.min(layout.entries.len());
+    let mut recents: Vec<Entry<App>> = Vec::new();
+    for pkg in recent.lines().take(6) {
+        if let Some(i) = layout.entries[dock..]
+            .iter()
+            .position(|e| e.as_app().is_some_and(|a| a.package == pkg))
+        {
+            recents.push(layout.entries.remove(dock + i));
+        }
+    }
+    let at = dock.min(layout.entries.len());
+    for (offset, entry) in recents.into_iter().enumerate() {
+        layout.entries.insert(at + offset, entry);
+    }
+}
+
+fn app_matches(a: &App, b: &App) -> bool {
+    a.package == b.package
+        && a.activity == b.activity
+        && a.category == b.category
+        && a.title == b.title
+        && a.revision == b.revision
+}
+
+fn layout_matches(a: &Layout<App>, b: &Layout<App>) -> bool {
+    a.entries.len() == b.entries.len()
+        && a.entries.iter().zip(&b.entries).all(|(x, y)| match (x, y) {
+            (Entry::App(ax), Entry::App(by)) => app_matches(ax, by),
+            (Entry::Folder(fx), Entry::Folder(fy)) => {
+                fx.id == fy.id
+                    && fx.name == fy.name
+                    && fx.apps.len() == fy.apps.len()
+                    && fx
+                        .apps
+                        .iter()
+                        .zip(&fy.apps)
+                        .all(|(ax, by)| app_matches(ax, by))
+            }
+            _ => false,
+        })
+        && a.hidden_items().count() == b.hidden_items().count()
+        && a.hidden_items()
+            .zip(b.hidden_items())
+            .all(|(ax, by)| app_matches(ax, by))
 }
 
 struct Android {
@@ -139,7 +215,7 @@ impl Android {
         result
     }
 
-    fn apps(&self) -> JniResult<Layout<App>> {
+    pub(super) fn raw_apps(&self) -> JniResult<(Vec<RawApp>, String)> {
         self.call(|env, activity| {
             let entries = env
                 .call_method(
@@ -152,59 +228,42 @@ impl Android {
             let entries = JObjectArray::from(entries);
             let mut apps = Vec::new();
             for index in 0..env.get_array_length(&entries)? {
-                let app = env.with_local_frame(12, |env| -> JniResult<App> {
+                let app = env.with_local_frame(12, |env| -> JniResult<RawApp> {
                     let entry = env.get_object_array_element(&entries, index)?;
-                    Ok(App {
+                    Ok(RawApp {
                         package: string_field(env, &entry, "packageName")?,
                         activity: string_field(env, &entry, "activityName")?,
                         category: string_field(env, &entry, "category")?,
                         title: string_field(env, &entry, "title")?,
-                        icon: Image::default(),
-                        loaded: false,
                         revision: env.get_field(&entry, "revision", "J")?.j()?,
-                        id: 0,
                         entry: env.new_global_ref(entry)?,
-                        color: Color::from_rgb_u8(40, 54, 76),
                     })
                 })?;
                 apps.push(app);
             }
-            apps.sort_by_cached_key(|app| (app.title.to_lowercase(), app.package.clone()));
             let order = JString::from(
                 env.call_method(activity, "order", "()Ljava/lang/String;", &[])?
                     .l()?,
             );
             let order: String = env.get_string(&order)?.into();
-            let mut layout = Layout::split(
-                apps,
-                &order,
-                COLUMNS,
-                Some(settings::PACKAGE),
-                |a| &a.package,
-            );
-            // Recent apps row (fork): dock row stays, recents become the
-            // second row. Only standalone entries move; folder contents stay.
-            let recent = JString::from(
-                env.call_method(activity, "recentApps", "()Ljava/lang/String;", &[])?
-                    .l()?,
-            );
-            let recent: String = env.get_string(&recent)?.into();
-            let dock = COLUMNS.min(layout.entries.len());
-            let mut recents: Vec<Entry<App>> = Vec::new();
-            for pkg in recent.lines().take(6) {
-                if let Some(i) = layout.entries[dock..]
-                    .iter()
-                    .position(|e| e.as_app().is_some_and(|a| a.package == pkg))
-                {
-                    recents.push(layout.entries.remove(dock + i));
-                }
-            }
-            let at = dock.min(layout.entries.len());
-            for (offset, entry) in recents.into_iter().enumerate() {
-                layout.entries.insert(at + offset, entry);
-            }
-            Ok(layout)
+            Ok((apps, order))
         })
+    }
+
+    pub(super) fn recent_apps(&self) -> String {
+        self.call(|env, activity| {
+            let value = JString::from(
+                env.call_method(activity, "recentApps", "()Ljava/lang/String;", &[])?.l()?,
+            );
+            Ok(env.get_string(&value)?.to_string_lossy().into_owned())
+        }).unwrap_or_default()
+    }
+
+    fn apps(&self) -> JniResult<Layout<App>> {
+        let (raw, order) = self.raw_apps()?;
+        let mut layout = layout_from_raw(raw, &order);
+        apply_recent_order(&mut layout, &self.recent_apps());
+        Ok(layout)
     }
 
     fn caption(&self, method: &str) -> JniResult<String> {
@@ -272,21 +331,26 @@ impl Android {
         .unwrap_or_default()
     }
 
-    pub(super) fn has_brand_backdrop(&self, pkg: &str) -> bool {
-        if pkg.is_empty() {
-            return false;
-        }
+    pub(super) fn brand_backdrop_packages(&self) -> std::collections::HashSet<String> {
         self.call(|env, activity| {
-            let name = env.new_string(pkg)?;
-            env.call_method(
-                activity,
-                "hasBrandBackdrop",
-                "(Ljava/lang/String;)Z",
-                &[JValue::Object(&name)],
-            )?
-            .z()
+            let array = JObjectArray::from(
+                env.call_method(
+                    activity,
+                    "brandBackdropPackages",
+                    "()[Ljava/lang/String;",
+                    &[],
+                )?
+                .l()?,
+            );
+            let len = env.get_array_length(&array)?;
+            let mut out = std::collections::HashSet::with_capacity(len as usize);
+            for i in 0..len {
+                let value = JString::from(env.get_object_array_element(&array, i)?);
+                out.insert(String::from(env.get_string(&value)?));
+            }
+            Ok(out)
         })
-        .unwrap_or(false)
+        .unwrap_or_default()
     }
 
     pub(super) fn preview_language(&self, index: i32) {
@@ -570,19 +634,18 @@ fn load_icon(android: &Android, entry: &GlobalRef) -> JniResult<Option<(Pixels, 
             return Ok(None);
         };
         let mask = include_bytes!(concat!(env!("OUT_DIR"), "/banner.mask"));
-        for (index, (out, pixel)) in image.bytes_mut().chunks_exact_mut(4).zip(argb).enumerate() {
-            let [alpha, red, green, blue] = pixel.to_be_bytes();
-            let alpha = if width > height {
+        let shine = include_bytes!(concat!(env!("OUT_DIR"), "/banner-shine.a8"));
+        let is_banner = width > height;
+        let mut total = [0u32; 3];
+        let mut weights = 0u32;
+        for (index, &pixel) in argb.iter().enumerate().step_by(19) {
+            let [alpha, r, g, b] = pixel.to_be_bytes();
+            let eff_a = if is_banner {
                 (alpha as u16 * mask[index] as u16 / 255) as u8
             } else {
                 alpha
             };
-            out.copy_from_slice(&[red, green, blue, alpha]);
-        }
-        let mut total = [0u32; 3];
-        let mut weights = 0;
-        for &[r, g, b, a] in image.bytes().as_chunks::<4>().0.iter().step_by(19) {
-            if a <= 128 {
+            if eff_a <= 128 {
                 continue;
             }
             let w = 1 + (r.max(g).max(b) - r.min(g).min(b)) as u32;
@@ -591,8 +654,36 @@ fn load_icon(android: &Android, entry: &GlobalRef) -> JniResult<Option<(Pixels, 
                 *sum += c as u32 * w;
             }
         }
-        let [r, g, b] = total.map(|sum| (sum / weights.max(1)) as u8);
-        Ok(Some((image, [r, g, b])))
+        let [cr, cg, cb] = total.map(|sum| (sum / weights.max(1)) as u8);
+        for (index, (out, pixel)) in image.bytes_mut().chunks_exact_mut(4).zip(argb).enumerate() {
+            let [alpha, mut red, mut green, mut blue] = pixel.to_be_bytes();
+            if is_banner {
+                let a = alpha as u16;
+                if a < 255 {
+                    let inv = 255 - a;
+                    red = ((red as u16 * a + cr as u16 * inv + 127) / 255) as u8;
+                    green = ((green as u16 * a + cg as u16 * inv + 127) / 255) as u8;
+                    blue = ((blue as u16 * a + cb as u16 * inv + 127) / 255) as u8;
+                }
+                let m = mask[index];
+                if m > 0 {
+                    let sh = shine[index] as f32 * (0.54 / 255.0);
+                    if sh > 0.0 {
+                        red = (red as f32 + (255.0 - red as f32) * sh).round().min(255.0) as u8;
+                        green = (green as f32 + (255.0 - green as f32) * sh)
+                            .round()
+                            .min(255.0) as u8;
+                        blue = (blue as f32 + (255.0 - blue as f32) * sh)
+                            .round()
+                            .min(255.0) as u8;
+                    }
+                }
+                out.copy_from_slice(&[red, green, blue, m]);
+            } else {
+                out.copy_from_slice(&[red, green, blue, alpha]);
+            }
+        }
+        Ok(Some((image, [cr, cg, cb])))
     })
 }
 
@@ -728,6 +819,8 @@ struct State {
     order_dirty: bool,
     launched_app: Option<String>,
     return_hold: Option<ReturnHold>,
+    last_nav: Option<std::time::Instant>,
+    brand_packages: std::collections::HashSet<String>,
     switcher: switcher::SwitcherController,
 }
 
@@ -775,6 +868,51 @@ impl State {
         }
     }
 
+    pub(super) fn refresh_settings_title(&mut self, ui: &Launcher) {
+        let title = self.android.text("settings");
+        let mut updated_slot = None;
+        for (slot, entry) in self.layout.entries.iter_mut().enumerate() {
+            match entry {
+                Entry::App(app) if app.package == settings::PACKAGE => {
+                    if app.title != title {
+                        app.title = title.clone();
+                        updated_slot = Some(slot);
+                    }
+                    break;
+                }
+                Entry::Folder(folder) => {
+                    if let Some((idx, app)) = folder
+                        .apps
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(_, a)| a.package == settings::PACKAGE)
+                    {
+                        if app.title != title {
+                            app.title = title.clone();
+                            if self.open_folder == Some(folder.id)
+                                && let Some(&frow) = self.folder_rows.get(&app.id)
+                            {
+                                ui.get_folder_applications()
+                                    .set_row_data(frow, app.tile(idx));
+                            }
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(slot) = updated_slot {
+            self.sync_entry_row(ui, slot);
+        }
+        for app in self.layout.hidden_items_mut() {
+            if app.package == settings::PACKAGE {
+                app.title = title;
+                break;
+            }
+        }
+    }
+
     fn clear_entry_icons(entry: &mut Entry<App>, keep_folder_preview: bool) {
         match entry {
             Entry::App(app) => {
@@ -795,6 +933,81 @@ impl State {
         }
     }
 
+    fn apply_layout(&mut self, ui: &Launcher, mut layout: Layout<App>) {
+        let retained = match self.focus {
+            Focus::App(index) => self.layout.entries.get(index).and_then(|selected| {
+                match selected {
+                    Entry::App(a) => layout
+                        .entries
+                        .iter()
+                        .position(|e| e.as_app().is_some_and(|x| x.package == a.package)),
+                    Entry::Folder(f) => layout.folder_index(f.id),
+                }
+            }),
+            _ => None,
+        };
+        self.focus = self.focus.after_refresh(retained, layout.entries.len(), true);
+        let row = match self.focus {
+            Focus::App(i) => i / COLUMNS,
+            _ => 0,
+        };
+        let mut previous: HashMap<String, (Image, bool, Color, i64, String)> = HashMap::new();
+        for entry in &self.layout.entries {
+            match entry {
+                Entry::App(a) => {
+                    previous.insert(
+                        a.package.clone(),
+                        (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
+                    );
+                }
+                Entry::Folder(f) => {
+                    for a in &f.apps {
+                        previous.insert(
+                            a.package.clone(),
+                            (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
+                        );
+                    }
+                }
+            }
+        }
+        let reuse = |app: &mut App| {
+            if let Some((icon, loaded, color, rev, title)) = previous.get(&app.package)
+                && *rev == app.revision
+                && *title == app.title
+            {
+                app.icon = icon.clone();
+                app.loaded = *loaded;
+                app.color = *color;
+            }
+        };
+        let range = resident(row, layout.entries.len());
+        for slot in (0..range.start.min(COLUMNS)).chain(range) {
+            match &mut layout.entries[slot] {
+                Entry::App(app) => reuse(app),
+                Entry::Folder(folder) => {
+                    let limit = if self.open_folder == Some(folder.id) {
+                        folder.apps.len()
+                    } else {
+                        FOLDER_PREVIEW
+                    };
+                    for app in folder.apps.iter_mut().take(limit) {
+                        reuse(app);
+                    }
+                }
+            }
+        }
+        if let Some(fid) = self.open_folder
+            && let Some(folder) = layout.folder_by_id_mut(fid)
+        {
+            for app in &mut folder.apps {
+                reuse(app);
+            }
+        }
+        self.layout = layout;
+        self.rebuild(ui);
+        let _ = self.save();
+    }
+
     fn refresh(&mut self, ui: &Launcher) {
         self.exit_edit(ui);
         self.menu = None;
@@ -803,85 +1016,12 @@ impl State {
         ui.set_active(true);
         self.android.preferences(ui);
         self.android.avatar(ui);
+        self.brand_packages = self.android.brand_backdrop_packages();
         self.show_page(ui, ui.get_setting_index());
         self.refresh_quick(ui);
 
         match self.android.apps() {
-            Ok(mut layout) => {
-                let retained = match self.focus {
-                    Focus::App(index) => self.layout.entries.get(index).and_then(|selected| {
-                        match selected {
-                            Entry::App(a) => layout
-                                .entries
-                                .iter()
-                                .position(|e| e.as_app().is_some_and(|x| x.package == a.package)),
-                            Entry::Folder(f) => layout.folder_index(f.id),
-                        }
-                    }),
-                    _ => None,
-                };
-                self.focus = self.focus.after_refresh(retained, layout.entries.len(), true);
-                let row = match self.focus {
-                    Focus::App(i) => i / COLUMNS,
-                    _ => 0,
-                };
-                let mut previous: HashMap<String, (Image, bool, Color, i64, String)> =
-                    HashMap::new();
-                for entry in &self.layout.entries {
-                    match entry {
-                        Entry::App(a) => {
-                            previous.insert(
-                                a.package.clone(),
-                                (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
-                            );
-                        }
-                        Entry::Folder(f) => {
-                            for a in &f.apps {
-                                previous.insert(
-                                    a.package.clone(),
-                                    (a.icon.clone(), a.loaded, a.color, a.revision, a.title.clone()),
-                                );
-                            }
-                        }
-                    }
-                }
-                let reuse = |app: &mut App| {
-                    if let Some((icon, loaded, color, rev, title)) = previous.get(&app.package)
-                        && *rev == app.revision
-                        && *title == app.title
-                    {
-                        app.icon = icon.clone();
-                        app.loaded = *loaded;
-                        app.color = *color;
-                    }
-                };
-                let range = resident(row, layout.entries.len());
-                for slot in (0..range.start.min(COLUMNS)).chain(range) {
-                    match &mut layout.entries[slot] {
-                        Entry::App(app) => reuse(app),
-                        Entry::Folder(folder) => {
-                            let limit = if self.open_folder == Some(folder.id) {
-                                folder.apps.len()
-                            } else {
-                                FOLDER_PREVIEW
-                            };
-                            for app in folder.apps.iter_mut().take(limit) {
-                                reuse(app);
-                            }
-                        }
-                    }
-                }
-                if let Some(fid) = self.open_folder
-                    && let Some(folder) = layout.folder_by_id_mut(fid)
-                {
-                    for app in &mut folder.apps {
-                        reuse(app);
-                    }
-                }
-                self.layout = layout;
-                self.rebuild(ui);
-                let _ = self.save();
-            }
+            Ok(layout) => self.apply_layout(ui, layout),
             Err(error) => {
                 eprintln!("Could not query installed apps: {error}");
                 let retained = match self.focus {
@@ -899,6 +1039,32 @@ impl State {
         // A permission dialog can pause and resume the activity without a Stop.
         self.sync_focus_inner(ui, true);
         self.loader.refresh_panel(ui);
+    }
+
+    /// Lightweight post-Resume refresh: updates prefs/clock/focus immediately on the UI
+    /// thread and runs PackageManager catalogue scanning off-thread via `Loader`, avoiding
+    /// 60–150 ms main-thread stalls and redundant grid rebuilds when apps have not changed.
+    pub(super) fn refresh_async(&mut self, ui: &Launcher) {
+        self.exit_edit(ui);
+        self.menu = None;
+        ui.invoke_close_menus();
+        self.visible = true;
+        ui.set_active(true);
+        self.android.preferences(ui);
+        if ui.get_avatar().size().width == 0 {
+            self.android.avatar(ui);
+        }
+        self.brand_packages = self.android.brand_backdrop_packages();
+        self.show_page(ui, ui.get_setting_index());
+        self.refresh_quick(ui);
+        if let Ok(time) = self.android.caption("clockText")
+            && ui.get_clock() != time.as_str()
+        {
+            ui.set_clock(time.into());
+        }
+        self.sync_focus_inner(ui, true);
+        self.loader.refresh_panel(ui);
+        self.loader.refresh_catalogue(ui);
     }
 
     fn rebuild(&mut self, ui: &Launcher) {
@@ -1919,6 +2085,25 @@ impl State {
     }
 
     fn images_ready(&mut self, ui: &Launcher) {
+        if let Some(cat_res) = self.loader.completed_catalogue()
+            && self.visible
+            && !self.edit_mode.active()
+            && !self.folder_edit_mode.active()
+            && !self.order_dirty
+        {
+            match cat_res {
+                Ok((raw, order)) => {
+                    let mut fresh = layout_from_raw(raw, &order);
+                    apply_recent_order(&mut fresh, &self.android.recent_apps());
+                    self.brand_packages = self.android.brand_backdrop_packages();
+                    if !layout_matches(&self.layout, &fresh) {
+                        self.apply_layout(ui, fresh);
+                        self.sync_focus_inner(ui, true);
+                    }
+                }
+                Err(error) => eprintln!("Async catalogue refresh failed: {error}"),
+            }
+        }
         let Some((epoch, result)) = self.loader.completed() else {
             return;
         };
@@ -2215,12 +2400,16 @@ impl State {
             } else {
                 ""
             };
-            let available = !brand_pkg.is_empty() && self.android.has_brand_backdrop(brand_pkg);
+            let available = !brand_pkg.is_empty() && self.brand_packages.contains(brand_pkg);
             if ui.get_brand_package().as_str() != brand_pkg || ui.get_brand_available() != available
             {
                 ui.set_brand_package(brand_pkg.into());
                 ui.set_brand_available(available);
-                ui.set_check_wall(true);
+                // Only force an immediate wallpaper re-check when already settled or resumed;
+                // during rapid Dock navigation the 220 ms settle timer commits the target.
+                if resumed || ui.get_settled_brand_package().as_str() == brand_pkg {
+                    ui.set_check_wall(true);
+                }
                 ui.window().request_redraw();
             }
         }
@@ -2523,7 +2712,6 @@ impl State {
             }
         }
         let icon = app.icon.clone();
-        let color = app.color;
         let app_id = app.id;
         let tile = app.tile(if open_id.is_some() {
             folder_idx
@@ -2542,12 +2730,16 @@ impl State {
                 ui.set_brand(c);
             }
         }
-        ui.set_launch_face(
-            ui.get_masks()
-                .row_data(4)
-                .and_then(|mask| i_slint_renderer_skia::composite_banner(&icon, &mask, color))
-                .unwrap_or_default(),
-        );
+        // Flush any deferred shelf query now that `app` is no longer borrowed
+        // (invoke_commit_shelf_target above defers when State is already borrowed).
+        self.commit_shelf_query(ui);
+        // Wide banner icons already carry baked dominant fill, resting sheen, and G2
+        // alpha corners from load_icon(); pass directly to avoid square corners & CPU copy.
+        ui.set_launch_face(if icon.size().width > icon.size().height {
+            icon
+        } else {
+            Image::default()
+        });
         let now = std::time::Instant::now();
         let bits = self.android.return_reveal_state();
         let revealed = (bits & 2) != 0;
@@ -2628,16 +2820,11 @@ impl State {
                         return;
                     }
                 } else {
-                    ui.set_launch_face(
-                        ui.get_masks()
-                            .row_data(4)
-                            .and_then(|mask| {
-                                i_slint_renderer_skia::composite_banner(
-                                    &app.icon, &mask, app.color,
-                                )
-                            })
-                            .unwrap_or_default(),
-                    );
+                    ui.set_launch_face(if app.icon.size().width > app.icon.size().height {
+                        app.icon.clone()
+                    } else {
+                        Image::default()
+                    });
                 }
                 ui.set_transition_progress(0.0);
                 ui.set_preparing_transition(true);
@@ -2705,16 +2892,11 @@ impl State {
                             // Never commit a pending brand-backdrop switch mid-Settings zoom.
                             ui.invoke_cancel_shelf_settle();
                         } else {
-                            ui.set_launch_face(
-                                ui.get_masks()
-                                    .row_data(4)
-                                    .and_then(|mask| {
-                                        i_slint_renderer_skia::composite_banner(
-                                            &app.icon, &mask, app.color,
-                                        )
-                                    })
-                                    .unwrap_or_default(),
-                            );
+                            ui.set_launch_face(if app.icon.size().width > app.icon.size().height {
+                                app.icon.clone()
+                            } else {
+                                Image::default()
+                            });
                             // Never trigger a Brand Backdrop slide underneath the expanding app card.
                             ui.invoke_cancel_shelf_settle();
                         }
@@ -2777,6 +2959,8 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         order_dirty: false,
         launched_app: None,
         return_hold: None,
+        last_nav: None,
+        brand_packages: std::collections::HashSet::new(),
         switcher: switcher::SwitcherController::default(),
     }));
 
@@ -2859,25 +3043,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_continues(0);
                         }
                         state.shelf_epoch += 1;
-                        // The Dock and the clipped row below it must be ready on
-                        // the first frame. Defer the hidden row to refresh().
-                        if matches!(state.focus, Focus::App(i) if i < COLUMNS) {
-                            let end = state.window.end.min(2 * COLUMNS);
-                            let model = ui.get_applications();
-                            for slot in end..state.window.end.min(state.layout.entries.len()) {
-                                State::clear_entry_icons(&mut state.layout.entries[slot], false);
-                                if let Some(&r) = state
-                                    .entry_rows
-                                    .get(&entry_key(&state.layout.entries[slot]))
-                                {
-                                    model.set_row_data(
-                                        r,
-                                        entry_tile(&state.layout.entries[slot], slot),
-                                    );
-                                }
-                            }
-                            state.window.end = end;
-                        }
+                        // Keep the 4-row resident CPU icon buffers intact across Stop/Resume:
+                        // detach_window() already frees 100% of GPU VRAM, and retaining the
+                        // ~2 MiB CPU buffers avoids re-decoding APKs and mid-scroll grid
+                        // invalidation right after returning from an app.
                         ui.set_pending(false);
                         ui.set_expanded(false);
                         ui.set_playing(false);
@@ -2934,6 +3103,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         resume.pending.set(true);
                         ui.window().request_redraw();
+                    } else if !state.borrow().layout.entries.is_empty() {
+                        state.borrow_mut().relocalize(&ui);
+                        state.borrow_mut().refresh_async(&ui);
                     } else {
                         state.borrow_mut().relocalize(&ui);
                         state.borrow_mut().refresh(&ui);
@@ -3101,7 +3273,17 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                state.borrow_mut().finish_settings_close(&ui);
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.finish_settings_close(&ui);
+                } else {
+                    let weak = weak.clone();
+                    let state = state.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        if let Some(ui) = weak.upgrade() {
+                            state.borrow_mut().finish_settings_close(&ui);
+                        }
+                    });
+                }
             }
         }
     });
@@ -3192,6 +3374,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     _ => next,
                 };
+                state.last_nav = Some(std::time::Instant::now());
                 state.note_home_interaction_once();
                 state.sync_focus(&ui);
             }
@@ -3434,7 +3617,17 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         move |settled| {
             if let Some(ui) = weak.upgrade() {
-                state.borrow_mut().update_posters(&ui, settled);
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.update_posters(&ui, settled);
+                } else {
+                    let weak = weak.clone();
+                    let state = state.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        if let Some(ui) = weak.upgrade() {
+                            state.borrow_mut().update_posters(&ui, settled);
+                        }
+                    });
+                }
             }
         }
     });
@@ -3443,7 +3636,17 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                state.borrow_mut().commit_shelf_query(&ui);
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.commit_shelf_query(&ui);
+                } else {
+                    let weak = weak.clone();
+                    let state = state.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        if let Some(ui) = weak.upgrade() {
+                            state.borrow_mut().commit_shelf_query(&ui);
+                        }
+                    });
+                }
             }
         }
     });
@@ -3557,14 +3760,24 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            let mut state = state.borrow_mut();
-            if let Some(app) = state.focused_app() {
-                let android = state.android.clone();
+            let Ok(mut state_guard) = state.try_borrow_mut() else {
+                let weak = weak.clone();
+                let state = state.clone();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        let _ = &state;
+                        ui.invoke_launch_started();
+                    }
+                });
+                return;
+            };
+            if let Some(app) = state_guard.focused_app() {
+                let android = state_guard.android.clone();
                 let package = app.package.clone();
                 let activity = app.activity.clone();
                 let category = app.category.clone();
-                state.switcher.home_visit_noted = false;
-                state.launched_app = Some(package.clone());
+                state_guard.switcher.home_visit_noted = false;
+                state_guard.launched_app = Some(package.clone());
                 let weak = ui.as_weak();
                 // Dispatch startActivity off the UI thread so Binder IPC does not
                 // stall the opening zoom animation.
@@ -3586,11 +3799,11 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return;
                 }
-                state.launched_app = None;
+                state_guard.launched_app = None;
             }
             ui.set_launching(false);
-            state.refresh(&ui);
-            ui.set_message(state.android.text("error.launch").into());
+            state_guard.refresh(&ui);
+            ui.set_message(state_guard.android.text("error.launch").into());
         }
     });
     ui.on_activate({
@@ -3634,11 +3847,18 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
+                let dock_lift = ui.get_dock_lift();
+                let nav_recent = state
+                    .borrow()
+                    .last_nav
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350));
                 let busy = ui.get_launching()
                     || ui.get_closing()
                     || ui.get_switcher_animating()
                     || ui.get_folder_animating()
-                    || ui.get_menu_cached();
+                    || ui.get_menu_cached()
+                    || (dock_lift > 0. && dock_lift < 1.)
+                    || nav_recent;
                 let bits = state
                     .borrow()
                     .android
@@ -3659,12 +3879,14 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if bits & 2 != 0 {
                     s.android.preferences(&ui);
+                    s.brand_packages = s.android.brand_backdrop_packages();
                     s.show_page(&ui, ui.get_setting_index());
                     s.sync_focus_inner(&ui, true);
                 } else if bits & 1 != 0 {
+                    s.brand_packages = s.android.brand_backdrop_packages();
                     let pkg = ui.get_brand_package().to_string();
                     if !pkg.is_empty() {
-                        let available = s.android.has_brand_backdrop(&pkg);
+                        let available = s.brand_packages.contains(&pkg);
                         if ui.get_brand_available() != available {
                             ui.set_brand_available(available);
                         }

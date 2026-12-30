@@ -101,6 +101,7 @@ impl Android {
 impl State {
     pub(super) fn relocalize(&mut self, ui: &Launcher) {
         self.android.apply_copy(ui);
+        self.refresh_settings_title(ui);
         if self.visible && ui.get_copy_language() != self.shelf_language.as_str() {
             self.sync_focus_inner(ui, true);
         }
@@ -297,6 +298,7 @@ impl State {
             } else {
                 ui.set_settings_shown(false);
                 if ui.get_enable_motion() && ui.get_frame_notifications() {
+                    ui.set_preparing_transition(true);
                     ui.set_menu_fade_mode(2);
                     ui.window().request_redraw();
                 } else {

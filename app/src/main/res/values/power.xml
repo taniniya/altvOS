@@ -1,4 +1,4 @@
 <resources>
-    <string name="power_label">altvOS · Меню питания</string>
-    <string name="power_description">Открывает системное меню питания по нажатию «Выключить» в altvOS и, если включено в настройках, перехватывает возврат в системный лаунчер по кнопке «Домой». Служба не запрашивает содержимое экрана.</string>
+    <string name="power_label">altvOS · Power Menu</string>
+    <string name="power_description">Opens the system power menu when you press Power in altvOS and, if enabled in settings, redirects the Home button back from the stock launcher. The service does not read screen content.</string>
 </resources>

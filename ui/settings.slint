@@ -13,6 +13,7 @@ component SettingsList inherits Rectangle {
     in property <bool> light:true;
     in property <length> shift;
     in property <float> fade:1;
+    in property <image> pill-shadow;
     property <bool> interval:section=="interval";
     x:root.u*8.78 + shift;
     y:root.u*1.48;width:root.u*6.82;height:root.u*7.50;clip:true;
@@ -61,18 +62,14 @@ component SettingsList inherits Rectangle {
             color: (root.light ? #555361 : #ffffff).with-alpha((root.light ? 0.86 : 0.52) * row-box.alpha);
             overflow: elide;
         }
-        // Static-geometry shadow under the focused pill: fixed width, height, radius,
-        // and blur so Skia caches ONE single RRect blur mask (~300 KiB) instead of
-        // allocating a distinct GPU blur texture for every animated focus-level step.
-        if !self.is-header && row-box.focus-level > 0.01 && row-box.alpha > 0.15: Rectangle {
-            width: row-box.width + root.u*0.11;
-            height: row-box.height + root.u*0.042;
+        // Pre-baked Alpha8 pill shadow mask (zero runtime SkMaskFilter::blur shader).
+        if !self.is-header && row-box.focus-level > 0.01 && row-box.alpha > 0.15 && root.pill-shadow.width > 0: Image {
+            source: root.pill-shadow;
+            colorize: #13121b.with-alpha(row-box.focus-level * (root.light ? 0.24 : 0.44) * row-box.alpha);
+            width: row-box.width + root.u*0.36;
+            height: row-box.height + root.u*0.28;
             x: (row-box.width - self.width)/2;
-            y: (row-box.height - self.height)/2;
-            border-radius: self.height/2;
-            drop-shadow-color: #13121b.with-alpha(row-box.focus-level * (root.light ? 0.18 : 0.34) * row-box.alpha);
-            drop-shadow-blur: root.u*0.12;
-            drop-shadow-offset-y: root.u*0.032;
+            y: (row-box.height - self.height)/2 + root.u*0.032;
         }
         if !self.is-header: Rectangle {
             width: row-box.width + root.u*(0.11 * row-box.focus-level - 0.18 * row-box.press-level);
@@ -87,14 +84,17 @@ component SettingsList inherits Rectangle {
             );
         }
         property <bool> arrow: !self.is-header && (
-            (row.action!="" && row.value=="" && (!root.interval || row.action=="write" || row.action=="android.settings.DISPLAY_SETTINGS"))
+            (row.action!="" && row.value=="" && root.section!="language" && (!root.interval || row.action=="write" || row.action=="android.settings.DISPLAY_SETTINGS"))
             || row.action=="page:interval" || row.action=="page:language" || row.action=="page:look"
             || row.action=="sleepSettings" || row.action=="timeout:restore"
         );
+        property <bool> has-val: !self.is-header && !self.checked && row.value != "";
+        property <length> end-inset: root.u * (self.arrow ? 0.57 : self.checked ? 0.64 : 0.26);
+        property <length> val-gap: self.has-val ? root.u*0.20 : 0px;
         if !self.is-header: Text {
-            x: root.rtl ? val.width + root.u*0.42 : root.u*0.26;
+            x: root.rtl ? row-box.end-inset + val.width + row-box.val-gap : root.u*0.26;
             y: 0px;
-            width: row-box.width - root.u*0.68 - val.width;
+            width: max(0px, row-box.width - root.u*0.26 - row-box.end-inset - val.width - row-box.val-gap);
             height: row-box.height;
             vertical-alignment: center;
             text: row.label;
@@ -105,12 +105,12 @@ component SettingsList inherits Rectangle {
             horizontal-alignment: root.rtl ? right : left;
         }
         val := Text {
-            visible: !row-box.is-header;
-            width: row-box.is-header ? 0px : min(root.u*3.4, self.preferred-width);
+            visible: row-box.has-val;
+            width: row-box.has-val ? min(root.u*3.15, self.preferred-width) : 0px;
             height: row-box.height;
-            x: root.rtl ? root.u*(row-box.arrow ? 0.57 : 0.26) : row-box.width - self.width - root.u*(row-box.arrow ? 0.57 : 0.26);
+            x: root.rtl ? row-box.end-inset : row-box.width - self.width - row-box.end-inset;
             y: 0px;
-            text: row-box.checked || row-box.is-header ? "" : row.value;
+            text: row-box.has-val ? row.value : "";
             horizontal-alignment: root.rtl ? left : right;
             vertical-alignment: center;
             color: row-box.val-ink;
@@ -153,6 +153,7 @@ export component Preferences inherits Rectangle {
     in property <SettingsPage> previous;
     in property <image> gear-art;
     in property <image> backdrop;
+    in property <image> pill-shadow;
     in property <bool> interactive: true;
     in property <bool> allow-focus: true;
     in property <bool> focus-early: false;
@@ -160,12 +161,12 @@ export component Preferences inherits Rectangle {
     in property <float> progress;
     callback navigate(int);
     callback move-selection(int);
-    property <float> out-t: clamp(progress / 0.55, 0, 1);
+    property <float> out-t: clamp(progress / 0.52, 0, 1);
     property <float> out-ease: 1 - (1 - out-t) * (1 - out-t);
-    property <float> out-fade: 1 - smoothstep(0.0, 0.52, progress);
-    property <float> in-t: clamp((progress - 0.04) / 0.72, 0, 1);
+    property <float> out-fade: 1 - smoothstep(0.0, 0.50, progress);
+    property <float> in-t: clamp((progress - 0.04) / 0.88, 0, 1);
     property <float> in-rem: (1 - in-t) * (1 - in-t) * (1 - in-t);
-    property <float> in-fade: smoothstep(0.04, 0.68, progress);
+    property <float> in-fade: smoothstep(0.04, 0.62, progress);
     pure function smoothstep(low:float, high:float, value:float) -> float {
         let v = clamp((value - low)/(high - low),0,1);
         return v*v*(3 - 2*v);
@@ -174,13 +175,15 @@ export component Preferences inherits Rectangle {
     // Soft title crossfade in place matching tvOS 27.
     if root.progress < 0.72 && root.previous.title != "": Text {
         text: root.previous.title;
-        y: root.u*0.48; width: root.width; horizontal-alignment: center;
+        x: root.u*0.8; y: root.u*0.48; width: root.width - root.u*1.6;
+        horizontal-alignment: center; overflow: elide;
         font-size: root.u*0.48; font-weight: 700;
         color: (root.light ? #54525c : #ffffffd0).with-alpha(1 - root.smoothstep(0.10, 0.65, root.progress));
     }
     Text {
         text: root.title;
-        y: root.u*0.48; width: root.width; horizontal-alignment: center;
+        x: root.u*0.8; y: root.u*0.48; width: root.width - root.u*1.6;
+        horizontal-alignment: center; overflow: elide;
         font-size: root.u*0.48; font-weight: 700;
         color: (root.light ? #54525c : #ffffffd0).with-alpha(root.smoothstep(0.18, 0.78, root.progress));
     }
@@ -196,7 +199,7 @@ export component Preferences inherits Rectangle {
             : @linear-gradient(162deg, #3c3e47, #2a2c34);
         border-width: 1px;
         border-color: root.light ? #ffffff30 : #ffffff18;
-        if root.interval || root.category=="page:general" || root.category=="page:about": Text {
+        if root.interval || root.category=="page:general" || root.category=="page:about" || root.category=="page:language": Text {
             text: "altvOS"; font-weight: 700; font-size: root.u*0.78; letter-spacing: -root.u*0.048;
             horizontal-alignment: center; vertical-alignment: center;
             color: root.glyph-ink;
@@ -204,7 +207,7 @@ export component Preferences inherits Rectangle {
         if root.category=="page:system" || root.category=="page:updates": Image {
             source: root.gear-art; width: root.u*3.0; height: self.width;
         }
-        if !root.interval && root.category!="page:general" && root.category!="page:system" && root.category!="page:updates" && root.category!="page:about": Path {
+        if !root.interval && root.category!="page:general" && root.category!="page:system" && root.category!="page:updates" && root.category!="page:about" && root.category!="page:language": Path {
             width: root.u*2.38; height: self.width;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             viewbox-width: 24; viewbox-height: 24;
@@ -235,9 +238,10 @@ export component Preferences inherits Rectangle {
         font-size: root.u*0.232; font-weight: 500;
     }
     // Zero offscreen FBOs: outgoing and incoming lists fade directly via per-row alpha.
-    if root.progress < 0.56 && root.previous.rows.length > 0: SettingsList {
+    if root.progress < 0.52 && root.previous.rows.length > 0: SettingsList {
         u: root.u; rows: root.previous.rows; selected: root.previous.selected;
         section: root.previous.section; rtl: root.rtl; light: root.light;
+        pill-shadow: root.pill-shadow;
         show-focus: false;
         fade: root.out-fade;
         shift: root.u * (root.back ? 1.35 : -1.35) * root.out-ease;
@@ -245,9 +249,10 @@ export component Preferences inherits Rectangle {
     list := SettingsList {
         u: root.u; rows: root.rows; selected: root.selected; pressed: root.pressed;
         section: root.section; rtl: root.rtl; light: root.light;
+        pill-shadow: root.pill-shadow;
         fade: root.in-fade;
         shift: root.u * (root.back ? -1.40 : 1.45) * root.in-rem;
-        show-focus: root.allow-focus && (root.progress >= 0.78 || root.focus-early);
+        show-focus: root.allow-focus && (root.progress >= 0.42 || root.focus-early);
     }
     TouchArea {
         enabled: root.interactive;

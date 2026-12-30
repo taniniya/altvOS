@@ -285,8 +285,8 @@ impl<'a> SkiaItemRenderer<'a> {
             && item.colorize().is_transparent()
             && self.current_state.alpha == 1.
             && self.canvas.local_to_device_as_3x3().is_identity()
-            && dest_rect.size.width == size.width as f32
-            && dest_rect.size.height == size.height as f32
+            && (dest_rect.size.width - size.width as f32).abs() <= 1.0
+            && (dest_rect.size.height - size.height as f32).abs() <= 1.0
         {
             let matrix = Matrix::scale((
                 dest_rect.size.width / skia_image.width() as f32,

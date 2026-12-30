@@ -3,7 +3,18 @@ use crate::transition::{WallMode, WallSample};
 use glow::{Context, HasContext};
 use jni::objects::JValue;
 use slint::{BorrowedOpenGLTextureBuilder, ComponentHandle, Image, Model};
+use std::ffi::{c_char, c_void};
 use std::sync::Arc;
+
+#[link(name = "EGL")]
+unsafe extern "C" {
+    #[link_name = "eglGetProcAddress"]
+    fn raw_egl_get_proc_address(name: *const c_char) -> *const c_void;
+}
+
+pub(super) unsafe fn egl_get_proc_address(name: *const c_char) -> *const c_void {
+    unsafe { raw_egl_get_proc_address(name) }
+}
 
 // Shared dimensions and constants across ES 3 and ES 2 renderers.
 pub(super) const EXTERNAL: u32 = 0x8D65;
@@ -33,7 +44,7 @@ pub(super) const CLOCK_SIZE: [i32; 2] = [256, 96];
 // Match softLift in ui/glass.frag so program switches never shift color.
 pub(super) const SOFT_LIFT: f32 = 0.70;
 pub(super) const DUMMY_ART: [u8; 4] = [0, 0, 0, 255];
-pub(super) const WALL_TAIL_QUANT_PX: f32 = 4.0;
+pub(super) const WALL_TAIL_QUANT_PX: f32 = 2.0;
 
 /// Only the specular rim of the Dock depends on `glint`. When only focus moves
 /// over a static Dock scene, preserve the interior in the retained FBO texture
@@ -182,18 +193,32 @@ impl Scene {
         }
     }
 
-    /// Quantizes invisible tail micro-steps during wallpaper slide and dock-lift
-    /// deceleration so both ES 3 and ES 2 avoid redundant Dock FBO redraws.
+    /// Quantizes strictly invisible tail micro-steps (post-crossfade slide tail and
+    /// fully-softened dock-lift deceleration over 64×36 softArtwork) while keeping
+    /// sharp wallpaper entrance, crossfade, and early lift pixel-locked at 60 FPS.
     pub(super) fn quantize_for_dock(self) -> Self {
         let mut out = self;
-        if out.prev_mix[0] == 0. && out.wall_offset[0] != 0. && out.size[0] > 0 {
+        if out.size[0] > 0 && out.prev_mix[0] == 0. && out.wall_offset[0] != 0. {
             let step = WALL_TAIL_QUANT_PX / out.size[0] as f32;
             out.wall_offset[0] = (out.wall_offset[0] / step).round() * step;
         }
-        if out.size[1] > 0 && out.dimming > 0. && out.dimming < 1. {
-            let h2 = out.size[1] as f32 * 2.0;
-            out.top = (out.top * h2).round() / h2;
-            out.dimming = (out.dimming * 256.0).round() / 256.0;
+        if out.size[1] > 0 && out.dimming >= SOFT_LIFT {
+            // Once lifted past SOFT_LIFT, the Dock samples only 64×36 softArtwork
+            // (1 texel = 30 vertical screen px), so an 8 px step is 0.26 texels and
+            // eliminates ~18 redundant Dock FBO redraws during deceleration.
+            let grid = out.size[1] as f32 / 8.0;
+            out.top = (out.top * grid).round() / grid;
+            if out.dimming < 1. {
+                out.dimming = (out.dimming * 48.0).round() / 48.0;
+            }
+        } else if out.size[1] > 0 && out.entrance < 1. {
+            // Sub-pixel (< 0.5 px) grid skips redundant micro-steps in the slow
+            // ease-out tail of entrance without any visible refraction lag, and
+            // stays strictly below 1.0 until entrance finishes so DOCK_CLEAR
+            // never switches early.
+            let grid = out.size[1] as f32;
+            out.top = (out.top * grid).round() / grid;
+            out.entrance = ((out.entrance * 240.0).round() / 240.0).min(239.0 / 240.0);
         }
         out
     }

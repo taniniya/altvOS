@@ -359,6 +359,8 @@ impl State {
         if !ui.get_settings_title().is_empty() || ui.get_settings_shown() {
             self.finish_settings_close(ui);
         }
+        ui.set_panel_instant_close(true);
+        ui.set_panel_progress(0.0);
         ui.set_panel(-1);
         ui.set_quick(-1);
         ui.set_card(-1);

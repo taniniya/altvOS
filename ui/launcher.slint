@@ -33,9 +33,10 @@ component MiniApp inherits Rectangle {
     in property <color> tint;
     in property <bool> banner;
     in property <bool> settings;
+    // Loaded banners and Settings art already have G2 corners and dominant color baked in,
+    // eliminating up to 9 analytic RRect clips per folder tile on every frame.
     border-radius: self.height * 0.20;
-    clip: root.banner || root.settings;
-    background: root.tint;
+    background: root.settings || (root.banner && root.icon.width > 0) ? transparent : root.tint;
     if root.settings: Image {
         source: root.settings-art;
         width: parent.width;
@@ -56,6 +57,7 @@ component PosterFace inherits Rectangle {
     in property <Story> item;
     in property <length> unit;
     in property <string> continue-label;
+    in property <bool> rtl;
     Rectangle {
         width:parent.width; height:parent.height;
         border-radius:root.unit*0.20; clip:true;
@@ -72,12 +74,15 @@ component PosterFace inherits Rectangle {
             background:@linear-gradient(180deg, transparent 53%, #000b);
             Text {
                 text:item.continuation ? root.continue-label : item.detail;
-                x:root.unit*0.31; y:parent.height - root.unit*(item.progress>=0 ? 0.72 : 0.49);
+                x:root.unit*0.31; width:parent.width - root.unit*0.62;
+                y:parent.height - root.unit*(item.progress>=0 ? 0.72 : 0.49);
+                horizontal-alignment:root.rtl ? right : left; overflow:elide;
                 color:white; font-size:root.unit*0.25;
             }
             if item.continuation && item.detail!="": Text {
-                text:item.detail; x:root.unit*0.31;
+                text:item.detail; x:root.unit*0.31; width:parent.width - root.unit*0.62;
                 y:parent.height - root.unit*(item.progress>=0 ? 1.01 : 0.80);
+                horizontal-alignment:root.rtl ? right : left; overflow:elide;
                 color:#fffc; font-size:root.unit*0.24;
             }
             if item.progress>=0: Rectangle {
@@ -143,6 +148,13 @@ component Tile inherits Rectangle {
     in property <bool> launching;
     in property <bool> closing;
     in property <bool> fullscreen-copy;
+    // Wide banners and Settings art already bake G2 corners, dominant background color,
+    // and resting 0.54x overhead glass sheen so resting tiles skip masks[4] and masks[5].
+    property <bool> baked-face: !root.app.folder
+        && (root.app.settings || (root.app.banner && root.app.icon.width > 0));
+    property <float> shine-alpha: root.fullscreen-copy ? 0
+        : root.baked-face ? (root.enable-glow ? 0.46 * root.strength : 0)
+        : (root.enable-glow ? 0.54 + 0.46 * root.strength : 0.54);
     property <length> face-w: root.width * root.zoom;
     property <length> face-h: root.height * root.zoom;
     property <length> face-x: (root.width - self.face-w) / 2 + root.displacement * root.emphasis;
@@ -209,7 +221,7 @@ component Tile inherits Rectangle {
             y: -parent.height * 0.10 + parent.height * 0.075 * root.strength;
             opacity: root.direct-shadow ? 1 : root.glow-alpha;
         }
-        Image {
+        if !root.baked-face: Image {
             source: root.masks[4];
             width: parent.width;
             height: parent.height;
@@ -251,13 +263,15 @@ component Tile inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: root.app.banner ? 0px : (parent.height - self.height) / 2;
         }
-        // Smoothly animated overhead glass highlight + edge sheen via pre-baked mask (zero rrect shader).
+        // Smoothly animated overhead glass highlight + edge sheen via pre-baked Alpha8 mask.
+        // Resting banner/Settings tiles already carry the 0.54x sheen, leaving only the +0.46x
+        // focus boost on the 1–2 animating tiles with zero Opacity wrapper overhead.
         Image {
+            visible: root.shine-alpha >= 0.01;
             source: root.masks[5];
+            colorize: white.transparentize(1 - clamp(root.shine-alpha, 0.01, 1));
             width: parent.width;
             height: parent.height;
-            opacity: root.fullscreen-copy ? 0
-                : root.enable-glow ? 0.54 + 0.46 * root.strength : 0.54;
         }
         // Selection ring: fades/scales in on focus, then breathes gently.
         Rectangle {
@@ -281,13 +295,13 @@ export component Launcher inherits Window {
     in property <int> grid-revision;
     in property <string> copy-language;
     in property <bool> prepare-controls;
-    property <bool> priming: prepare-controls && optics-ready && opened==0 && starting;
-    out property <bool> panel-base-static: setup-opacity==0 && optics-ready && active && profile-focused && !shelf-visible
+    property <bool> priming: prepare-controls && (optics-ready || es2-dock.width > 0) && opened==0 && starting;
+    out property <bool> panel-base-static: setup-opacity==0 && native-backdrop && panel-ready && active && profile-focused && !shelf-visible
         && !show-cards && !playing && !expanded && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing
         && settings-open==0 && message=="" && !loading-wall && !loading-brand && !gear
         && switcher-cards.length==0 && applications.length>0 && clock-width<4.2;
     // With a fixed scrim the only moving parts are the anchor and popover.
-    property <bool> grid-settled: focused-row>0 && active && optics-ready && !profile-focused
+    property <bool> grid-settled: focused-row>0 && active && native-backdrop && !profile-focused
         && !expanded && !playing && !editing && !folder-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
         && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
         && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && lift==0px
@@ -298,14 +312,14 @@ export component Launcher inherits Window {
         && hidden-index < 0 && menu-anchor-slot == focused-index && menu-dim == 1;
     // Poster scroll only moves the shelf. Wallpaper, Dock and clock stay put.
     out property <bool> shelf-base-static: show-cards && shelf-visible && card>=0
-        && active && optics-ready && focused-row==0 && !profile-focused
+        && active && native-backdrop && focused-row==0 && !profile-focused
         && !expanded && !playing && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
         && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
         && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && lift==0px
         && switcher-cards.length==0 && entrance==1 && !prepare-menu && dock-emphasis==0
         && grid-top==self.height - 256 * design-pixel && pitch==230 * design-pixel;
     // Dock focus movement over a static backdrop only dirties the bottom Dock band.
-    out property <bool> dock-base-static: focused-row==0 && active && optics-ready && !profile-focused
+    out property <bool> dock-base-static: focused-row==0 && active && native-backdrop && !profile-focused
         && !expanded && !playing && !editing && !folder-visible && !modal && !menu-visible && overlay-blur==0 && !launching && !closing && !starting && !priming
         && settings-title=="" && settings-open==0 && setup-opacity==0 && message==""
         && quick<0 && panel<0 && opened==0 && !loading-wall && !loading-brand && !fading && !show-cards
@@ -318,16 +332,53 @@ export component Launcher inherits Window {
     in property <string> today;
     in property <image> avatar;
     in property <bool> parental;
-    // Wait until Android can show the first frame. Cold shader compilation
-    // and surface creation can take longer than the entire transition.
+    // Wait until Android can show the first frame and any local wallpaper upload settles.
+    // Cold shader compilation and surface creation can take longer than the entire transition.
     in-out property <bool> await-frame:true;
     out property <bool> starting:true;
+    property <bool> entrance-wall-ready: !root.loading-wall && !root.loading-brand;
+    property <bool> entrance-hold-done: false;
+    property <bool> entrance-wall-timeout: false;
+    in-out property <float> entrance-progress: 0;
     callback enter-home();
-    enter-home()=> { root.starting=true; root.await-frame=true; root.closing=false; }
-    Timer { running:root.starting && !root.await-frame; interval:160ms; triggered()=>{ root.starting=false; } }
+    enter-home()=> {
+        root.starting=true;
+        root.await-frame=true;
+        root.entrance-hold-done=false;
+        root.entrance-wall-timeout=false;
+        root.entrance-progress=0;
+        root.closing=false;
+    }
+    Timer {
+        running: root.starting && !root.await-frame && !root.entrance-hold-done;
+        interval: 160ms;
+        triggered => {
+            root.entrance-hold-done = true;
+            if root.entrance-wall-ready || root.entrance-wall-timeout {
+                root.starting = false;
+            }
+        }
+    }
+    Timer {
+        running: root.starting && !root.await-frame && !root.entrance-wall-timeout;
+        interval: 450ms;
+        triggered => {
+            root.entrance-wall-timeout = true;
+            if root.entrance-hold-done {
+                root.starting = false;
+            }
+        }
+    }
     Timer { running:root.starting && root.await-frame; interval:2000ms; triggered()=>{ root.await-frame=false; } }
-    out property <float> entrance: starting ? 0 : 1;
-    animate entrance { duration:root.starting ? 0ms : root.lite-mode ? 250ms : 720ms; easing:cubic-bezier(0.24,0.38,0.23,1); }
+    changed entrance-wall-ready => {
+        if root.starting && root.entrance-hold-done && root.entrance-wall-ready { root.starting = false; }
+    }
+    out property <float> entrance: root.frame-notifications ? (root.starting ? 0 : root.entrance-progress) : (root.starting ? 0 : 1);
+    out property <bool> entrance-veil-in-shader: root.native-backdrop && root.backdrop-resident
+        && (root.brand-active || (root.custom-wall && !root.enable-shelf)) && !root.show-cards && !root.settled-gear;
+    property <length> entrance-mist-y: root.entrance-veil-in-shader
+        ? round(clamp(dock.y - dock.height * 0.25, 0px, root.height) / 1phx) * 1phx : 0px;
+    out property <float> entrance-mist-split: root.height > 0px ? root.entrance-mist-y / root.height : 0;
     property <float> full: expanded ? 1 : 0;
     animate full {duration:230ms;easing:ease-out;}
     property <length> lift: root.unit*(2.35*(1 - entrance) + 2.8*full);
@@ -495,14 +546,17 @@ export component Launcher inherits Window {
     callback setting(int,int);
     callback move-setting(int);
     property <SettingsPage> outgoing;
+    out property <bool> has-outgoing: outgoing.title != "";
     property <bool> going-back;
-    property <duration> transition-start;
-    out property <float> page-progress: outgoing.title=="" ? 1 :
-        clamp((animation-tick() - transition-start)/340ms,0,1);
+    out property <int> page-seq: 0;
+    in-out property <float> page-progress-value: 1;
+    out property <float> page-progress: outgoing.title=="" ? 1
+        : (root.frame-notifications ? root.page-progress-value : 1);
     public function begin-page-change(back:bool) {
         root.outgoing = {title:settings-title, section:section, rows:settings-rows, selected:setting-index};
         root.going-back = back;
-        root.transition-start = animation-tick();
+        root.page-progress-value = 0.001;
+        root.page-seq += 1;
         root.setting-pressed = false;
         root.setting-focus-early = false;
     }
@@ -978,9 +1032,6 @@ export component Launcher inherits Window {
         : 0;
     out property <bool> menu-cached: menu-transition || menu-fade-mode != 0 || hold-menu-cache || priming-menu
         || (settings-open > 0 && settings-open < 1);
-    out property <float> backdrop-dim: native-backdrop && focused-row == 0
-        && (!shelf-visible || brand-active) && !show-cards && !settled-gear && !expanded
-        && !playing && entrance == 1 ? transition-dim : 0;
     // Some activities consume the intent without taking the foreground.
     Timer {
         running: root.launching;
@@ -1378,12 +1429,9 @@ export component Launcher inherits Window {
             // Android otherwise finishes the HOME activity on an unhandled Back.
             if root.glass-ready && key==Key.Back { root.cancel-press(); return true; }
             return false;
-            }
-    function handle-key-up(key: string) -> bool {
-            if (key == Key.Menu || key == Key.Pause) && root.context-key-held {
-                root.context-key-held = false;
-                return true;
-            }
+        }
+        function handle-key-up(key: string) -> bool {
+            if (key == Key.Menu || key == Key.Pause) && root.context-key-held { root.context-key-held = false; return true; }
             if key==Key.Return && root.setting-pressed {
                 root.setting-pressed=false;
                 if root.settings-shown && root.active { root.setting(root.setting-index,0); }
@@ -1392,36 +1440,23 @@ export component Launcher inherits Window {
             if root.setup-page>=0 || root.setup-waiting || root.setup-opacity>0 { return true; }
             if root.glass-ready && key==Key.Back { return true; }
             if root.launching { root.cancel-press(); return true; }
-            if (key == Key.Return) {
-
+            if key == Key.Return {
                 if root.pressed && !root.held {
-                    if root.modal {
-                        root.choose-option(root.hidden-index>=0 ? root.hidden-index : root.menu-index);
-                        root.pressed = false;
-                    } else if root.enable-motion && root.can-press-tile && !root.press-matured {
-                        // Finish the guaranteed ~80ms press dip before springing into launch.
-                        root.pressed = false;
-                        root.press-pending = true;
-                    } else {
-                        // Activate while tile-pressed is still true so capture() reads the compressed bounds.
-                        root.activate();
-                        root.pressed = false;
-                    }
-                } else {
-                    root.pressed = false;
-                }
-                root.pressed=false;return true;
+                    if root.modal { root.choose-option(root.hidden-index>=0 ? root.hidden-index : root.menu-index); root.pressed = false; }
+                    else if root.enable-motion && root.can-press-tile && !root.press-matured { root.pressed = false; root.press-pending = true; }
+                    else { root.activate(); root.pressed = false; }
+                } else { root.pressed = false; }
+                return true;
             }
             return false;
-            }
-
-        remote := FocusScope {
+        }
+    remote := FocusScope {
         key-pressed(event) => { return root.handle-key(event.text, event.repeat) ? accept : reject; }
         key-released(event) => { return root.handle-key-up(event.text) ? accept : reject; }
     }
 
-    // Keep the grid alive for Back, but stop painting it under opaque overlays.
-    out property <bool> settings-opaque: !saver-on && settings-title!="" && settings-shown && !launching && !closing && menu-fade-mode==0 && settings-open>=1;
+    out property <bool> settings-opaque: !saver-on && settings-title!="" && !launching && !closing && settings-open>=1
+        && ((settings-shown && menu-fade-mode==0) || (menu-fade-mode==2 && preparing-transition));
     Rectangle {
         visible:!root.settings-opaque && !root.folder-opaque && !root.switcher-opaque
             && !(root.setup-page>=0 && root.setup-opacity>=1)
@@ -1465,8 +1500,8 @@ export component Launcher inherits Window {
     // No central gear/hero preview (fork): upstream settled-gear/settled-hero art omitted.
     if !root.saver-on && root.offer-listings && root.shelf-visible && !root.profile-focused && !root.editing && !root.folder-open && !root.modal && root.panel<0: Text {
         text:root.copy-listings-hint;
-        horizontal-alignment:center;
-        width:root.width;
+        horizontal-alignment:center; wrap:word-wrap;
+        x:root.unit*0.8; width:root.width - root.unit*1.6;
         y:root.unit*5.87;
         font-size:root.unit*0.31;
         color:root.light-home ? #2c2d38 : white;
@@ -1491,7 +1526,7 @@ export component Launcher inherits Window {
             if root.continues>0 && root.continues<root.stories.length && root.card>=0: Text {
                 text: root.watching ? root.copy-next-recs : root.copy-back-watch;
                 x:root.unit*9.3; width:root.unit*4.85; y:root.unit*0.08;
-                horizontal-alignment:right; font-size:root.unit*0.27; color:#fffa;
+                horizontal-alignment:right; overflow:elide; font-size:root.unit*0.27; color:#fffa;
             }
             for item[i] in root.stories: slot := Rectangle {
                 property <bool> chosen: root.card==i;
@@ -1518,7 +1553,7 @@ export component Launcher inherits Window {
                     opacity: slot.fade;
                     PosterFace {
                         width: parent.width; height: parent.height;
-                        item: item; unit: root.unit; continue-label: root.copy-continue;
+                        item: item; unit: root.unit; continue-label: root.copy-continue; rtl: root.rtl;
                         cache-rendering-hint: slot.fade>0 && (slot.fade<1 || slot.zoom!=slot.raster || root.story-offset!=max(0, root.current-story - 1));
                     }
                 }
@@ -1548,9 +1583,8 @@ export component Launcher inherits Window {
         background: (root.light-theme ? #eef1f6 : #14161c).transparentize(
             1 - (root.light-theme ? 0.32 : 0.24) * root.dimming);
     }
-    if !root.saver-on && root.dimming < 1 && dock.y + dock.height > 0px: Image {
-        source: root.masks[7]; colorize:black;
-        opacity: 0.26 * (1 - root.dimming);
+    if !root.saver-on && root.dimming < 0.96 && dock.y + dock.height > 0px: Image {
+        source: root.masks[7]; colorize: black.transparentize(1 - 0.26 * (1 - root.dimming));
         width: dock.width * 1.075;
         height: dock.height * 1.55;
         x: (root.width - self.width) / 2;
@@ -1568,7 +1602,7 @@ export component Launcher inherits Window {
     }
     for entry[index] in root.applications: Tile {
         settings-art:root.settings-art;
-        direct-shadow: root.glass-ready;
+        direct-shadow: true;
         columns: root.columns;
         animate-slot: root.moving;
         x: (root.width - root.step * root.columns + root.step - self.width) / 2 + self.anim-col * root.step;
@@ -1607,25 +1641,31 @@ export component Launcher inherits Window {
         visible: !root.saver-on && !(entry.slot == root.folder-home-slot && root.folder-visible)
             && !((self.launching || self.closing) && root.captured && !root.preparing-menu)
             && self.y > -self.height*1.5 && self.y < root.height + self.height*0.2;
-        if entry.slot==root.focused-index && (root.focused-row>0 || root.editing) && !root.folder-visible: Text {
-            opacity: entry.slot == root.menu-anchor-slot ? (1 - root.menu-lift) : 1;
-            text: root.moving && !root.folder-open ? "‹  " + entry.title + "  ›" : entry.title;
-            color: (root.focused-row>0 ? root.light-theme : root.light-home) ? #18191f : white;
-            horizontal-alignment:center;
-            width:parent.width*1.16; x:-parent.width*0.08;
-            y:parent.height*1.20;
-            font-size:root.unit*0.25;
-            font-weight: 500;
-            overflow:elide;
-        }
         TouchArea { clicked => { root.open-app(entry.slot); } }
     }
     if !root.saver-on && root.recent-count>0 && root.focused-row>=1 && root.settings-title=="" && root.quick<0: Text {
         text: root.copy-recent; color: #ffffffb3; font-size: root.unit*0.24; font-weight: 600;
-        x: (root.width - root.step * root.columns + root.step - root.tile-width) / 2;
-        y: root.grid-top + root.pitch - root.unit*0.42;
+        x: (root.width - root.step * root.columns + root.step - root.tile-width) / 2; y: root.grid-top + root.pitch - root.unit*0.42;
+    }
+    // One static caption avoids rebuilding Text subtrees in the Tile repeater on every D-pad step.
+    Text {
+        property <int> slot: root.focused-index;
+        property <bool> shown: !root.folder-visible && (root.focused-row > 0 || root.editing) && self.slot >= 0
+            && root.hero >= 0 && root.hero < root.applications.length
+            && !((root.launching || root.closing) && root.captured && !root.preparing-menu);
+        property <float> title-col: mod(max(0, self.slot), root.columns);
+        property <float> title-row: floor(max(0, self.slot) / root.columns);
+        animate title-col, title-row { duration: root.moving && root.enable-motion ? 160ms : 0ms; easing: ease-out; }
+        visible: self.shown; opacity: self.slot == root.menu-anchor-slot ? (1 - root.menu-lift) : 1;
+        text: self.shown ? (root.moving && !root.folder-open ? "‹  " + root.applications[root.hero].title + "  ›" : root.applications[root.hero].title) : "";
+        color: (root.focused-row > 0 ? root.light-theme : root.light-home) ? #18191f : white;
+        horizontal-alignment: center; width: root.tile-width * 1.16;
+        x: (root.width - root.step * root.columns + root.step - root.tile-width) / 2 + self.title-col * root.step - root.tile-width * 0.08;
+        y: root.grid-top + root.lift + self.title-row * root.pitch + root.tile-height * 1.20;
+        font-size: root.unit * 0.25; font-weight: 500; overflow: elide;
     }
     if !root.saver-on && root.applications.length == 0: Text {
+        x: root.unit*0.8; width: root.width - root.unit*1.6;
         y: root.grid-top;
         height: root.tile-height;
         text: root.hidden-names.length>0 ? root.copy-hidden-all : root.copy-no-apps;
@@ -1633,12 +1673,18 @@ export component Launcher inherits Window {
         font-size: root.text-unit * 0.30;
         horizontal-alignment: center;
         vertical-alignment: center;
+        wrap: word-wrap;
     }
-    if !root.saver-on && root.entrance<1: Rectangle {
-        background: root.light-theme
-            ? @linear-gradient(160deg,#dadde6,#c6cad5)
-            : @linear-gradient(160deg,#102a37,#071014);
-        opacity:(1 - root.entrance)*0.84;
+    if root.entrance<1 && root.entrance-mist-y < root.height: Rectangle {
+        property <float> mist: (1 - root.entrance) * 0.84;
+        x: 0px; y: root.entrance-mist-y; width: root.width; height: root.height - self.y;
+        clip: root.entrance-mist-y > 0px;
+        Rectangle {
+            x: 0px; y: -parent.y; width: root.width; height: root.height;
+            background: root.light-theme
+                ? @linear-gradient(160deg, #dadde6.with-alpha(parent.mist), #c6cad5.with-alpha(parent.mist))
+                : @linear-gradient(160deg, #102a37.with-alpha(parent.mist), #071014.with-alpha(parent.mist));
+        }
     }
     if !root.saver-on && root.expanded: Rectangle {
         background:@linear-gradient(180deg,transparent 52%,#000c);
@@ -1651,16 +1697,20 @@ export component Launcher inherits Window {
             property <bool> selected:root.details==(i==1);
             background:selected ? white : #ffffff42;
             Text {text:label;color:parent.selected ? #15191b : white;
-                font-size:root.unit*0.255;horizontal-alignment:center;vertical-alignment:center;}
+                x:root.unit*0.16;width:parent.width - root.unit*0.32;height:parent.height;
+                font-size:root.unit*0.255;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
             TouchArea {clicked=>{if i==1 {root.activate();} else {root.paused=!root.paused;}}}
         }
     }
     }
-    // Include the first lens pass in the opening frame, before the next timer tick.
+    // Frame-paced Control Center slide (warmup frame populates GPU lenses + Controls layer).
     in-out property <bool> panel-instant-close: false;
-    out property <float> opened: panel>=0 ? max(0.004, slide) : slide;
+    in-out property <float> panel-progress: 0;
     property <float> slide: panel>=0 ? 1 : 0;
-    animate slide {duration:root.panel-instant-close ? 0ms : root.lite-mode ? 160ms : 340ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
+    animate slide {duration:root.frame-notifications || root.panel-instant-close ? 0ms : root.lite-mode ? 160ms : 340ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
+    out property <float> opened: root.frame-notifications
+        ? (root.panel>=0 ? max(0.004, root.panel-progress) : (root.panel-instant-close ? 0 : root.panel-progress))
+        : (root.panel>=0 ? max(0.004, slide) : slide);
     // Unified tvOS 27 Control Center & Submenu overlay for both ES 3 and ES 2.
     if !root.saver-on && (root.opened>0 || root.priming): Rectangle {
         width:root.width;height:root.height;
@@ -1677,7 +1727,8 @@ export component Launcher inherits Window {
             background:@linear-gradient(90deg,#00000008,#00000014 62%,#00000035);
             opacity:root.opened;
         }
-        // Main Control Center grid: unfurls on open and fades cleanly out on submenu morph.
+        // Main Control Center grid: single cached Layer child inside Opacity so
+        // Skia composites panel-glass + Controls in one draw with zero save_layer_alpha.
         if root.quick-open < 0.45: Rectangle {
             property <float> reveal: clamp((root.opened - 0.12) / 0.88, 0, 1);
             property <float> fade-out: 1 - clamp(root.quick-open / 0.45, 0, 1);
@@ -1687,79 +1738,96 @@ export component Launcher inherits Window {
             x:parent.width - self.width + (1 - sheet-scale) * self.width * 0.22;
             y:root.priming ? 0px : -(1 - reveal) * root.unit * 0.36;
             transform-scale:sheet-scale;
-            opacity:root.priming ? 1 / 65536 : clamp((root.opened - 0.16) / 0.78, 0, 1) * fade-out;
-            if root.panel-ready: Image {
-                source:root.priming ? root.clock-glass : root.panel-glass;
-                width:parent.width;height:parent.height;image-fit:fill;
-            }
-            Controls {
+            Rectangle {
                 width:parent.width;height:parent.height;
-                cache-rendering-hint:root.priming || (root.opened>0 && (root.opened<1 || root.quick-open>0));
-                masks:root.masks;today:root.today;avatar:root.avatar;parental:root.parental;
-                u:root.unit;clock:root.clock;network:root.network;
-                selected:root.last-panel;
-                compact:true;left-clock:true;
-                hide-header:!root.priming && (root.opened<1 || root.quick-open>0);
-                hidden-item:root.quick-open>0 ? root.last-quick : -1;
-                optics:root.panel-ready;lenses:root.compact-lenses;tint:root.tint;
-                labels:root.control-labels; hidden-label:root.copy-hidden; no-network:root.copy-no-network; rtl:root.rtl;
-                parental-label:root.copy-parental;
-                choose(i)=>{root.control(i);}
+                opacity:root.priming ? 1 / 65536 : clamp((root.opened - 0.16) / 0.78, 0, 1) * parent.fade-out;
+                Rectangle {
+                    width:parent.width;height:parent.height;
+                    cache-rendering-hint:root.priming || (root.opened>0 && (root.opened<1 || root.panel<0 || root.quick-open>0));
+                    if root.panel-ready || root.priming: Image {
+                        source:root.priming ? (root.optics-ready ? root.clock-glass : root.es2-dock) : root.panel-glass;
+                        width:parent.width;height:parent.height;image-fit:fill;
+                    }
+                    Controls {
+                        width:parent.width;height:parent.height;
+                        masks:root.masks;today:root.today;avatar:root.avatar;parental:root.parental;
+                        u:root.unit;clock:root.clock;network:root.network;
+                        selected:root.last-panel;
+                        compact:true;left-clock:true;
+                        hide-header:!root.priming && (root.opened<1 || root.quick-open>0);
+                        hidden-item:root.quick-open>0 ? root.last-quick : -1;
+                        optics:root.panel-ready;lenses:root.compact-lenses;tint:root.tint;
+                        labels:root.control-labels; hidden-label:root.copy-hidden; no-network:root.copy-no-network; rtl:root.rtl;
+                        parental-label:root.copy-parental;
+                        choose(i)=>{root.control(i);}
+                    }
+                }
             }
         }
-        // Submenu list (headerless, aligned to the Control Center column width).
+        // Submenu list: single cached Layer child inside Opacity (zero save_layer_alpha).
         if !root.priming && root.quick-open >= 0.45: Rectangle {
             property <float> list-in: clamp((root.quick-open - 0.45) / 0.55, 0, 1);
             width:root.unit*4.6;
             height:root.unit*5.8;
             x:parent.width - self.width;
             y:-(1 - list-in) * root.unit * 0.16;
-            opacity:list-in;
-            if root.panel-ready: Image {
-                source:root.panel-glass;
-                width:parent.width;height:parent.height;image-fit:fill;
-            }
             Rectangle {
                 width:parent.width;height:parent.height;
-                cache-rendering-hint:root.quick-open>=0.45 && root.quick-open<1;
-                for r[i] in root.quick-lenses: qrow := Rectangle {
-                    property <int> idx:root.quick-start + i;
-                    property <bool> current:idx==root.quick-index;
-                    property <int> signal:root.quick-rows[idx].signal;
-                    property <length> icon-space:signal==0 ? 0px : root.unit*0.32;
-                    property <float> scale:current && root.quick-open>=1 ? 1.03 : 1.0;
-                    visible:i<root.quick-count && !(current && root.quick-open<1);
-                    x:parent.width - (5.6 - r.x)*root.unit + (r.w*root.unit - self.width)/2;
-                    y:r.y*root.unit + (r.h*root.unit - self.height)/2;
-                    width:r.w*root.unit*scale;height:r.h*root.unit*scale;border-radius:self.height/2;
-                    background:current ? #fffffff2 : root.panel-ready ? transparent : #454951ed;
-                    property <color> ink:current ? #14181b : white;
-                    Text {text:root.quick-rows[parent.idx].label; x:root.unit*0.22;
-                        width:parent.width - root.unit*0.44 - qval.width - parent.icon-space;
-                        height:parent.height;vertical-alignment:center;overflow:elide;
-                        horizontal-alignment: root.rtl ? right : left;
-                        font-size:root.unit*0.195;font-weight:500;color:parent.ink;}
-                    qval := Text {text:root.quick-rows[parent.idx].value;
-                        width:min(root.unit*1.45,self.preferred-width + root.unit*0.08);
-                        x:parent.width - self.width - root.unit*0.22 - parent.icon-space; horizontal-alignment:right;
-                        height:parent.height;vertical-alignment:center;overflow:elide;
-                        font-size:root.unit*0.175;color:parent.ink;opacity:0.8;}
-                    if self.signal==-1: Path {
-                        x:parent.width - root.unit*0.42;y:(parent.height - self.height)/2;
-                        width:root.unit*0.21;height:self.width;viewbox-width:24;viewbox-height:24;
-                        commands:"M3 12L9 18L21 5";stroke:parent.ink;stroke-width:root.unit*0.025;stroke-line-cap:round;
+                opacity:parent.list-in;
+                Rectangle {
+                    width:parent.width;height:parent.height;
+                    cache-rendering-hint:root.quick-open>=0.45 && root.quick-open<1;
+                    if root.panel-ready: Image {
+                        source:root.panel-glass;
+                        width:parent.width;height:parent.height;image-fit:fill;
                     }
-                    if self.signal>0: Rectangle {
-                        x:parent.width - root.unit*0.43;y:(parent.height - self.height)/2;
-                        width:root.unit*0.23;height:root.unit*0.18;
-                        for bar in 4: Rectangle {
-                            width:parent.width*0.18;height:parent.height*(bar + 1)/4;
-                            x:bar*parent.width*0.27;y:parent.height - self.height;
-                            background:qrow.ink;opacity:bar<qrow.signal ? 1 : 0.3;
-                            border-radius:self.width*0.32;
+                    for r[i] in root.quick-lenses: qrow := Rectangle {
+                        property <int> idx:root.quick-start + i;
+                        property <bool> current:idx==root.quick-index;
+                        property <int> signal:root.quick-rows[idx].signal;
+                        property <length> icon-space:signal==0 ? 0px : root.unit*0.32;
+                        property <float> scale:current && root.quick-open>=1 ? 1.03 : 1.0;
+                        visible:i<root.quick-count && !(current && root.quick-open<1);
+                        x:parent.width - (5.6 - r.x)*root.unit + (r.w*root.unit - self.width)/2;
+                        y:r.y*root.unit + (r.h*root.unit - self.height)/2;
+                        width:r.w*root.unit*scale;height:r.h*root.unit*scale;border-radius:self.height/2;
+                        background:current ? #fffffff2 : root.panel-ready ? transparent : #454951ed;
+                        property <color> ink:current ? #14181b : white;
+                        property <bool> has-val: root.quick-rows[self.idx].value != "";
+                        property <length> val-gap: self.has-val ? root.unit*0.14 : 0px;
+                        Text {text:root.quick-rows[parent.idx].label;
+                            x:root.rtl ? root.unit*0.22 + parent.icon-space + qval.width + parent.val-gap : root.unit*0.22;
+                            width:max(0px, parent.width - root.unit*0.44 - qval.width - parent.val-gap - parent.icon-space);
+                            height:parent.height;vertical-alignment:center;overflow:elide;
+                            horizontal-alignment: root.rtl ? right : left;
+                            font-size:root.unit*0.195;font-weight:500;color:parent.ink;}
+                        qval := Text {
+                            visible: parent.has-val;
+                            text: parent.has-val ? root.quick-rows[parent.idx].value : "";
+                            width: parent.has-val ? min(root.unit*1.45, self.preferred-width) : 0px;
+                            x: root.rtl ? root.unit*0.22 + parent.icon-space : parent.width - self.width - root.unit*0.22 - parent.icon-space;
+                            horizontal-alignment: root.rtl ? left : right;
+                            height:parent.height;vertical-alignment:center;overflow:elide;
+                            font-size:root.unit*0.175;color:parent.ink;opacity:0.8;}
+                        if self.signal==-1: Path {
+                            x: root.rtl ? root.unit*0.21 : parent.width - root.unit*0.42;
+                            y:(parent.height - self.height)/2;
+                            width:root.unit*0.21;height:self.width;viewbox-width:24;viewbox-height:24;
+                            commands:"M3 12L9 18L21 5";stroke:parent.ink;stroke-width:root.unit*0.025;stroke-line-cap:round;
                         }
+                        if self.signal>0: Rectangle {
+                            x: root.rtl ? root.unit*0.20 : parent.width - root.unit*0.43;
+                            y:(parent.height - self.height)/2;
+                            width:root.unit*0.23;height:root.unit*0.18;
+                            for bar in 4: Rectangle {
+                                width:parent.width*0.18;height:parent.height*(bar + 1)/4;
+                                x:bar*parent.width*0.27;y:parent.height - self.height;
+                                background:qrow.ink;opacity:bar<qrow.signal ? 1 : 0.3;
+                                border-radius:self.width*0.32;
+                            }
+                        }
+                        TouchArea {clicked=>{root.quick-index=parent.idx;root.quick-apply(0);}}
                     }
-                    TouchArea {clicked=>{root.quick-index=parent.idx;root.quick-apply(0);}}
                 }
             }
         }
@@ -1832,19 +1900,22 @@ export component Launcher inherits Window {
                 property <int> idx: root.quick-index;
                 property <int> signal: root.quick-rows[idx].signal;
                 property <length> icon-space: signal==0 ? 0px : root.unit*0.32;
+                property <bool> has-val: root.quick-rows[self.idx].value != "";
+                property <length> val-gap: self.has-val ? root.unit*0.14 : 0px;
                 Text {
                     text: root.quick-rows[parent.idx].label;
-                    x: root.unit*0.22;
-                    width: parent.width - root.unit*0.44 - hval.width - parent.icon-space;
+                    x: root.rtl ? root.unit*0.22 + parent.icon-space + hval.width + parent.val-gap : root.unit*0.22;
+                    width: max(0px, parent.width - root.unit*0.44 - hval.width - parent.val-gap - parent.icon-space);
                     height: parent.height; vertical-alignment: center; overflow: elide;
                     horizontal-alignment: root.rtl ? right : left;
                     font-size: root.unit*0.195; font-weight: 500; color: #14181b;
                 }
                 hval := Text {
-                    text: root.quick-rows[parent.idx].value;
-                    width: min(root.unit*1.45, self.preferred-width + root.unit*0.08);
-                    x: parent.width - self.width - root.unit*0.22 - parent.icon-space;
-                    horizontal-alignment: right;
+                    visible: parent.has-val;
+                    text: parent.has-val ? root.quick-rows[parent.idx].value : "";
+                    width: parent.has-val ? min(root.unit*1.45, self.preferred-width) : 0px;
+                    x: root.rtl ? root.unit*0.22 + parent.icon-space : parent.width - self.width - root.unit*0.22 - parent.icon-space;
+                    horizontal-alignment: root.rtl ? left : right;
                     height: parent.height; vertical-alignment: center; overflow: elide;
                     font-size: root.unit*0.175; color: #14181b; opacity: 0.8;
                 }
@@ -1853,39 +1924,42 @@ export component Launcher inherits Window {
                 text: root.control-labels[root.last-quick];
                 color: #171917;
                 opacity: 1 - clamp(hero.p / 0.32, 0, 1);
-                x: root.last-quick==3 ? 0px : root.unit*0.713;
-                width: hero.width - self.x;
+                x: root.last-quick==3 ? root.unit*0.12 : root.unit*0.713;
+                width: hero.width - self.x - root.unit*(root.last-quick==3 ? 0.12 : (root.rtl ? 0.18 : 0.10));
                 y: root.last-quick==3 ? hero.height*0.75 : root.last-quick==4 ? root.unit*0.15 : 0px;
                 height: root.last-quick==3 ? root.unit*0.31 : root.last-quick==4 ? root.unit*0.26 : hero.height;
                 horizontal-alignment: root.last-quick==3 ? center : (root.rtl ? right : left);
                 vertical-alignment: center;
                 font-size: root.unit*0.19*1.098;
+                overflow: elide;
             }
         }
-        // Phase 3: top bar tabs fade in smoothly as the capsule border disappears.
-        if !root.priming && root.opened > 0.58 && root.opened < 1 && root.quick-open==0: Rectangle {
+        // Phase 3: top bar tabs fade in via per-item alpha (zero save_layer_alpha).
+        if !root.priming && root.opened > 0.58 && root.opened < 1 && root.quick-open==0: tabs := Rectangle {
+            property <float> tab-alpha: clamp((root.opened - 0.58) / 0.42, 0, 1);
             width:root.unit*4.6;
             height:root.unit*1.0;
             x:parent.width - self.width;y:0px;
-            opacity:clamp((root.opened - 0.58) / 0.42, 0, 1);
             for i in [0, 1]: Rectangle {
                 property <bool> current: root.last-panel == i;
                 property <float> scale: current ? 1.098 : 1.0;
                 property <Lens> lens: root.compact-lenses[i];
-                x:parent.width - root.unit*5.6 + root.unit*lens.x + (root.unit*lens.w - self.width)/2;
-                y:root.unit*lens.y + (root.unit*lens.h - self.height)/2;
-                width:root.unit*lens.w*scale;
-                height:root.unit*lens.h*scale;
+                x:parent.width - root.unit*5.6 + root.unit*lens.x;
+                y:root.unit*lens.y;
+                width:root.unit*lens.w;
+                height:root.unit*lens.h;
+                transform-scale:self.scale;
+                transform-origin: { x: self.width / 2, y: self.height / 2 };
                 border-radius:self.height/2;
-                background:current ? #fafaf8f5 : transparent;
+                background:current ? #fafaf8.with-alpha(0.96 * tabs.tab-alpha) : transparent;
                 border-width:current ? root.unit*0.009 : 0px;
-                border-color:#ffffffaa;
+                border-color:#ffffff.with-alpha(0.67 * tabs.tab-alpha);
                 Symbol {
                     action:i;
-                    ink:parent.current ? #171917 : #ffffffe0;
+                    ink:(parent.current ? #171917 : #ffffff).with-alpha((parent.current ? 1.0 : 0.88) * tabs.tab-alpha);
                     x:(parent.width - self.width)/2;
                     y:(parent.height - self.height)/2;
-                    width:root.unit*parent.scale*0.26;
+                    width:root.unit*0.26;
                     height:self.width;
                     stroke-width:self.width*(i==1 ? 0.105 : 0.074);
                     stroke-line-cap:round;
@@ -1911,45 +1985,49 @@ export component Launcher inherits Window {
             : root.light-home ? #ffffff6e
             : #464a528a;
         property <color> closed-ink: (root.profile-focused && root.widget-index<0) || root.light-home ? #202425 : #ffffffd9;
+        property <float> pill-alpha: (0.36 + root.entrance*0.64) * root.pill-dock-fade;
         x: root.width - self.width - root.unit*0.42;
         y: root.unit*(0.670 - pill-h / 2);
         height:root.unit*pill-h;
         width:root.unit*pill-w;
-        opacity:(0.36 + root.entrance*0.64) * root.pill-dock-fade;
-        Rectangle {
-            width: parent.width;
-            height: parent.height;
-            cache-rendering-hint: root.dock-lift > 0 && root.pill-dock-fade > 0 && root.opened == 0;
-            if root.optics-ready && pill.glass-mix < 1 && pill.shell-alpha > 0: Image {
-                source:root.clock-glass;width:pill.width;height:pill.height;image-fit:fill;
-                opacity:(1 - pill.glass-mix) * pill.shell-alpha;
-            }
-            if pill.shell-alpha > 0 && (!root.optics-ready || pill.glass-mix > 0): Rectangle {
-                width:pill.width;height:pill.height;
-                border-radius:self.height/2;
-                background:root.optics-ready ? #8e949852 : pill.closed-bg.mix(#8e949852, 1 - pill.glass-mix);
-                border-width:root.unit*(root.optics-ready ? 0.013 : (0.009 * (1 - pill.glass-mix) + 0.013 * pill.glass-mix));
-                border-color:root.optics-ready ? #ffffff66 : #ffffff42.mix(#ffffff66, 1 - pill.glass-mix);
-                opacity:root.optics-ready ? pill.glass-mix * pill.shell-alpha : pill.shell-alpha;
-            }
-            Text {
-                x:pill.closed-text-x * (1 - pill.stretch) + root.unit*0.16 * pill.stretch;
-                y:0px;
-                width:pill.width - pill.height*1.14;height:pill.height;
-                text:root.enable-clock ? root.clock : "";
-                horizontal-alignment:left; vertical-alignment:center;
-                font-size:pill.height*(0.43 * (1 - pill.stretch) + 0.471 * pill.stretch);font-weight:500;
-                color:pill.closed-ink.mix(#ffffffe3, 1 - pill.glass-mix);
-            }
-            Avatar {
-                photo:root.avatar;
-                height:root.unit*0.41;
-                width:self.height;
-                x:pill.width - self.width - root.unit*0.04;
-                y:(pill.height - self.height)/2;
-            }
-            TouchArea { enabled:root.opened==0 && root.focused-row==0; clicked => { root.open-profile(); } }
+        // Apply pill-alpha directly per leaf (and cache only the tiny 49×49 Avatar) so the
+        // BorrowedOpenGLTexture clock-glass never triggers a transient offscreen FBO rebuild per frame.
+        if root.optics-ready && pill.glass-mix < 1 && pill.shell-alpha > 0: Image {
+            source:root.clock-glass;width:pill.width;height:pill.height;image-fit:fill;
+            opacity:(1 - pill.glass-mix) * pill.shell-alpha * pill.pill-alpha;
         }
+        if pill.shell-alpha > 0 && (!root.optics-ready || pill.glass-mix > 0): Rectangle {
+            width:pill.width;height:pill.height;
+            border-radius:self.height/2;
+            background:root.optics-ready ? #8e949852 : pill.closed-bg.mix(#8e949852, 1 - pill.glass-mix);
+            border-width:root.unit*(root.optics-ready ? 0.013 : (0.009 * (1 - pill.glass-mix) + 0.013 * pill.glass-mix));
+            border-color:root.optics-ready ? #ffffff66 : #ffffff42.mix(#ffffff66, 1 - pill.glass-mix);
+            opacity:(root.optics-ready ? pill.glass-mix : 1) * pill.shell-alpha * pill.pill-alpha;
+        }
+        Text {
+            x:pill.closed-text-x * (1 - pill.stretch) + root.unit*0.16 * pill.stretch;
+            y:0px;
+            width:pill.width - pill.height*1.14;height:pill.height;
+            text:root.enable-clock ? root.clock : "";
+            horizontal-alignment:left; vertical-alignment:center;
+            font-size:pill.height*(0.43 * (1 - pill.stretch) + 0.471 * pill.stretch);font-weight:500;
+            color:pill.closed-ink.mix(#ffffffe3, 1 - pill.glass-mix);
+            opacity:pill.pill-alpha;
+        }
+        Rectangle {
+            height:root.unit*0.41;
+            width:self.height;
+            x:pill.width - self.width - root.unit*0.04;
+            y:(pill.height - self.height)/2;
+            opacity:pill.pill-alpha;
+            Avatar {
+                width:parent.width;
+                height:parent.height;
+                cache-rendering-hint:root.entrance < 1 || (root.dock-lift > 0 && root.pill-dock-fade > 0 && root.opened == 0);
+                photo:root.avatar;
+            }
+        }
+        TouchArea { enabled:root.opened==0 && root.focused-row==0; clicked => { root.open-profile(); } }
     }
     // tvOS 27 Liquid Glass folder overlay: frame-paced, single-layer cached morph
     // directly out of (and back into) the exact folder tile bounds with zero per-tile FBOs.
@@ -2058,16 +2136,28 @@ export component Launcher inherits Window {
                     width: parent.width;
                     height: parent.height;
                     cache-rendering-hint: root.folder-animating;
-                    border-radius: 60 * root.design-pixel;
-                    background: root.light-theme
-                        ? @linear-gradient(155deg, #ffffff98, #eef1f86c 55%, #ffffff84)
-                        : @linear-gradient(155deg, #d2d8e44c, #b2bac838 52%, #c8ceda42);
-                    clip: true;
-                    TouchArea {}
+
+                    // Keep the 1176×776 rounded gradient non-clipping so open folder tiles
+                    // never pay an analytic full-sheet RRect clip; scrollable folders (>9 apps)
+                    // clip cleanly via a free rectangular hardware scissor on the tile container.
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 60 * root.design-pixel;
+                        background: root.light-theme
+                            ? @linear-gradient(155deg, #ffffff98, #eef1f86c 55%, #ffffff84)
+                            : @linear-gradient(155deg, #d2d8e44c, #b2bac838 52%, #c8ceda42);
+                        TouchArea {}
+                    }
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        clip: root.folder-applications.length > 9;
 
                     for fentry[fidx] in root.folder-applications: Tile {
                         settings-art: root.settings-art;
-                        direct-shadow: root.glass-ready;
+                        direct-shadow: true;
                         enable-glow: root.enable-glow;
                         enable-motion: root.enable-motion;
                         instant-focus: root.folder-animating;
@@ -2112,6 +2202,7 @@ export component Launcher inherits Window {
                         }
                         TouchArea { enabled: root.folder-open && !root.folder-animating; clicked => { root.open-folder-app(fentry.slot); } }
                     }
+                    }
                 }
             }
             // Crisp Liquid Glass outer rim faded smoothly with `p` so closing dissolves into the tile cleanly.
@@ -2139,7 +2230,7 @@ export component Launcher inherits Window {
             y: root.menu-tile-cy - self.height / 2;
             settings-art: root.settings-art;
             masks: root.masks;
-            direct-shadow: root.glass-ready;
+            direct-shadow: true;
             light: root.light-theme;
             enable-glow: root.enable-glow;
             selected: true;
@@ -2231,16 +2322,13 @@ export component Launcher inherits Window {
         @linear-gradient(105deg, #32445240, #0000 52%, #4a3a4d28),
         @linear-gradient(25deg, #2b354035, #0000 48%));
     property <bool> card-menu: root.menu-transition && root.captured && !root.preparing-menu;
-    if root.card-menu && root.backdrop-dim == 0: Rectangle {
+    if root.card-menu: Rectangle {
         width: root.width;
         height: root.height;
         background: black.transparentize(1 - root.transition-dim);
     }
     if root.card-menu && root.backdrop-dim > 0: Rectangle {
-        x: 0px;
-        y: dock.y;
-        width: root.width;
-        height: root.height - dock.y;
+        x: 0px; y: dock.y; width: root.width; height: root.height - dock.y;
         background: black.transparentize(1 - root.transition-dim);
     }
     if !root.saver-on && ((root.settings-title!="" && (root.settings-open > 0 || root.menu-transition || root.menu-fade-mode != 0)) || root.priming-menu): Rectangle {
@@ -2266,6 +2354,7 @@ export component Launcher inherits Window {
             Preferences {
                 gear-art: root.gear-art;
                 backdrop: root.light-theme ? root.menu-background-light : root.menu-background-dark;
+                pill-shadow: root.masks[8];
                 light: root.light-theme;
                 caption: root.settings-caption;
                 cache-rendering-hint: root.menu-cached;
@@ -2274,7 +2363,7 @@ export component Launcher inherits Window {
                     : root.card-menu ? 1
                     : root.settings-open;
                 interactive: !root.priming-menu && root.settings-shown && !root.closing && !root.launching;
-                allow-focus: !root.menu-cached;
+                allow-focus: !root.priming-menu && !root.opening-menu && root.menu-fade-mode != 1 && (!root.menu-cached || root.menu-fade-mode == 2);
                 focus-early: root.setting-focus-early;
                 width: parent.width; height: parent.height; u: root.unit * parent.prime-scale;
                 title: root.settings-title!="" ? root.settings-title : root.menu-prime-title; section: root.section; pressed: root.setting-pressed;
@@ -2296,19 +2385,13 @@ export component Launcher inherits Window {
         }
     }
     if !root.saver-on && root.message != "": Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - root.unit * 0.45;
-        width: msg-text.preferred-width + root.unit * 0.7;
-        height: msg-text.preferred-height + root.unit * 0.34;
-        background: #000000b8;
-        border-radius: self.height / 2;
+        x: (parent.width - self.width) / 2; y: parent.height - self.height - root.unit * 0.45;
+        width: msg-text.preferred-width + root.unit * 0.7; height: msg-text.preferred-height + root.unit * 0.34;
+        background: #000000b8; border-radius: self.height / 2;
         msg-text := Text {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            text: root.message;
-            color: white;
-            font-size: root.text-unit * 0.25;
-            horizontal-alignment: center;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            text: root.message; color: white; font-size: root.text-unit * 0.25;
+            horizontal-alignment: center; wrap: word-wrap;
         }
     }
     if !root.saver-on && (root.launching || root.closing) && !root.menu-transition && root.captured
@@ -2317,30 +2400,17 @@ export component Launcher inherits Window {
         width: root.width;
         height: root.height;
         property <float> p: root.transition-progress;
-        // Subtle dim behind the crisp expanding/shrinking card.
-        background: root.backdrop-dim > 0 ? transparent : black.transparentize(1 - root.transition-dim);
-        if root.backdrop-dim > 0: Rectangle {
-            x: 0px;
-            y: dock.y;
-            width: root.width;
-            height: root.height - dock.y;
-            background: black.transparentize(1 - root.transition-dim);
-        }
-        if root.backdrop-dim > 0 && !root.expanded && root.focused-row == 0 && root.opened == 0: Rectangle {
-            x: root.width - self.width - root.unit * 0.42;
-            y: root.unit * (0.670 - root.clock-height / 2);
-            height: root.unit * root.clock-height;
-            width: root.unit * root.clock-width;
-            border-radius: self.height / 2;
-            background: black.transparentize(1 - root.transition-dim);
-        }
+        // Uniform dim behind the crisp expanding/shrinking card (zero seam at dock.y).
+        background: black.transparentize(1 - root.transition-dim);
         // Crisp rounded card growing from tile bounds to fullscreen (or shrinking back),
         // matching tvOS 27 without blurry fog over the artwork.
         card := Rectangle {
             // Keep the icon crisp (zero 6x upscaled pixelation) by showing the sleek dark card
             // while fullscreen/large and revealing the pre-rounded banner as it approaches tile size.
+            // On CloseApp's hidden warmup frame (preparing-transition), draw launch-face at 1/65536
+            // opacity so Ganesh uploads its texture before shrinking starts (zero stall at p=0.68).
             property <float> face-opacity: root.closing
-                ? 1 - clamp((root.transition-progress - 0.22) / 0.46, 0, 1)
+                ? (root.preparing-transition ? 1 / 65536 : 1 - clamp((root.transition-progress - 0.22) / 0.46, 0, 1))
                 : 1 - clamp((root.transition-progress - 0.25) / 0.50, 0, 1);
             x: root.launch-x * (1 - root.transition-progress);
             y: root.launch-y * (1 - root.transition-progress);

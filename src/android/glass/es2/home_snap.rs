@@ -16,6 +16,7 @@ pub(in crate::android::glass) struct HomeSnap {
     copy: glow::Texture,
     output: glow::Texture,
     output_rgba: bool,
+    output_sized: bool,
     pub(in crate::android::glass) valid: bool,
     pub(in crate::android::glass) persist: bool,
 }
@@ -41,54 +42,16 @@ impl HomeSnap {
                 fbo = Some(target);
                 let copy = shared::rgba_texture(gl, 1, 1, None, glow::RGBA)?;
                 textures.push(copy);
-
-                let old_fbo = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
-                let mut output_rgba = false;
-                let output = match shared::rgb565_texture(gl, HOME_SNAP_W, HOME_SNAP_H, None) {
-                    Ok(tex) => {
-                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
-                        gl.framebuffer_texture_2d(
-                            glow::FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            glow::TEXTURE_2D,
-                            Some(tex),
-                            0,
-                        );
-                        if gl.check_framebuffer_status(glow::FRAMEBUFFER)
-                            == glow::FRAMEBUFFER_COMPLETE
-                        {
-                            textures.push(tex);
-                            tex
-                        } else {
-                            gl.delete_texture(tex);
-                            output_rgba = true;
-                            let rgba = shared::rgba_texture(
-                                gl,
-                                HOME_SNAP_W,
-                                HOME_SNAP_H,
-                                None,
-                                glow::RGBA,
-                            )?;
-                            textures.push(rgba);
-                            rgba
-                        }
-                    }
-                    Err(_) => {
-                        output_rgba = true;
-                        let rgba =
-                            shared::rgba_texture(gl, HOME_SNAP_W, HOME_SNAP_H, None, glow::RGBA)?;
-                        textures.push(rgba);
-                        rgba
-                    }
-                };
-                gl.bind_framebuffer(glow::FRAMEBUFFER, old_fbo);
+                let output = shared::rgba_texture(gl, 1, 1, None, glow::RGBA)?;
+                textures.push(output);
                 Ok(Self {
                     prog,
                     triangle,
                     fbo: target,
                     copy,
                     output,
-                    output_rgba,
+                    output_rgba: true,
+                    output_sized: false,
                     valid: false,
                     persist: false,
                 })
@@ -109,6 +72,76 @@ impl HomeSnap {
         }
     }
 
+    fn ensure_output(&mut self, gl: &Context) -> Result<(), String> {
+        if self.output_sized {
+            return Ok(());
+        }
+        unsafe {
+            let old_fbo = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+            let old_tex = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+            let old_align = gl.get_parameter_i32(glow::UNPACK_ALIGNMENT);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.output));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 2);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGB as i32,
+                HOME_SNAP_W,
+                HOME_SNAP_H,
+                0,
+                glow::RGB,
+                glow::UNSIGNED_SHORT_5_6_5,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, old_align);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(self.output),
+                0,
+            );
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+                self.output_rgba = false;
+            } else {
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA as i32,
+                    HOME_SNAP_W,
+                    HOME_SNAP_H,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                    gl.bind_texture(glow::TEXTURE_2D, old_tex);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, old_fbo);
+                    return Err("Incomplete ES2 Home capture FBO".into());
+                }
+                self.output_rgba = true;
+            }
+            gl.bind_texture(glow::TEXTURE_2D, old_tex);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, old_fbo);
+        }
+        self.output_sized = true;
+        Ok(())
+    }
+
+    /// Shrink the 960×540 snapshot texture back to 1×1 while keeping the compiled
+    /// program, FBO, and triangle buffer warm so App Switcher never recompiles shaders.
+    pub(in crate::android::glass) fn park(&mut self, gl: &Context, ui: &Launcher) {
+        if self.output_sized || self.valid {
+            ui.set_switcher_home_preview(Image::default());
+            shared::shrink_texture_1x1(gl, self.output);
+            self.output_sized = false;
+            self.valid = false;
+            self.persist = false;
+        }
+    }
+
     pub(in crate::android::glass) fn capture(
         &mut self,
         gl: &Context,
@@ -120,6 +153,7 @@ impl HomeSnap {
         if w <= 0 || h <= 0 {
             return Err("Empty viewport for ES2 Home capture".into());
         }
+        self.ensure_output(gl)?;
         unsafe {
             let old_fbo = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
             let old_unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);

@@ -54,6 +54,21 @@ void main() {
     float veil = mix(0.24, 0.32, step(0.5, dimColor.r));
     gl_FragColor = vec4(mix(rgb, dimColor, layer.y * veil), 1.);
 }
+#elif defined(WALL_ENTRANCE)
+uniform float entrance;
+uniform vec3 mistParams; // x: mistAlpha, y: splitY [0..1], z: isLight
+void main() {
+    vec2 p = vec2(uv.x, 1. - uv.y);
+    vec2 z = (p - 0.5) / mix(0.76, 1., entrance) + 0.5;
+    z = 1. - abs(1. - abs(z));
+    vec3 rgb = texture2D(artwork, z).rgb * (1. - wallDim);
+    if (mistParams.x > 0. && p.y < mistParams.y) {
+        vec3 c0 = mix(vec3(0.0627, 0.1647, 0.2157), vec3(0.8549, 0.8667, 0.9020), mistParams.z);
+        vec3 c1 = mix(vec3(0.0275, 0.0627, 0.0784), vec3(0.7765, 0.7922, 0.8353), mistParams.z);
+        rgb = mix(rgb, mix(c0, c1, 0.39286 * p.x + 0.60714 * p.y), mistParams.x);
+    }
+    gl_FragColor = vec4(rgb, 1.);
+}
 #else
 uniform sampler2D softArtwork;
 uniform sampler2D prevArtwork;

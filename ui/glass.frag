@@ -25,10 +25,22 @@ vec2 dockCoord(vec2 p) {
 // wallpaper show up as double edges in the narrow gaps between tiles.
 vec3 dockDetail(vec2 c, vec2 refraction, float edge) {
 #if __VERSION__ >= 300
-    // Use the existing mip chain. Dispersion vanishes along with refraction.
+    // Use the existing mip chain. Dispersion runs at rest on Row 0 and folds out
+    // at compile time in the motion variants (lift, slide, entrance, soft).
+#if defined(DOCK_ENTRANCE)
+    // Pure bilinear level-0 read during the 720 ms entrance zoom (half the texel
+    // fetches of trilinear on Mali-G31; resting DOCK_CLEAR restores mip+dispersion).
+    return textureLod(artwork, c, 0.).rgb;
+#else
     float lod = mix(.60, .20, edge);
     vec3 detail = textureLod(artwork, c, lod).rgb;
+#if defined(DOCK_CLEAR)
     if (edge > 0.) {
+#elif !defined(DOCK_SOFT) && !defined(DOCK_LIFT) && !defined(DOCK_SLIDE)
+    if (edge > 0. && panel.z == 0. && prevMix.x == 0. && entrance >= 1.) {
+#else
+    if (false) {
+#endif
         vec2 split = refraction * .014;
         if (dot(split, split) > 1e-10) {
             detail.r = textureLod(artwork, c - split, lod).r;
@@ -36,6 +48,7 @@ vec3 dockDetail(vec2 c, vec2 refraction, float edge) {
         }
     }
     return detail;
+#endif
 #else
     // Three overlapping bilinear footprints on the single-level wallpaper.
     // Interpolate the red and blue rays inside that triangle to avoid extra taps.
@@ -73,7 +86,7 @@ vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight
     } else
 #endif
     {
-#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT) && !defined(DOCK_ENTRANCE)
         vec2 cCur = wallOffset.x != 0.
             ? clamp(vec2(1. - abs(1. - abs(c.x - wallOffset.x)), c.y), vec2(0.001), vec2(0.999))
             : c;
@@ -81,9 +94,8 @@ vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight
         vec2 cCur = c;
 #endif
         if (scene.a > 0.) {
-            vec3 soft = texture(softArtwork, cCur).rgb;
             if (dockSoftOnly || lifted >= softLift) {
-                rgb = soft;
+                rgb = texture(softArtwork, cCur).rgb;
             } else {
                 // Keep the gaps lightly diffused and the refracting lip clear.
                 float edge = smoothstep(0., 1., slope);
@@ -92,9 +104,19 @@ vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight
 #else
                 rgb = dockDetail(cCur, refraction, edge);
 #endif
-                float restBlur = mix(.15, .03, edge);
-                float blur = mix(restBlur, 1., lifted * invSoftLift);
-                rgb = mix(rgb, soft, blur);
+#if !defined(DOCK_SLIDE) && !defined(DOCK_ENTRANCE)
+                // Skip softArtwork taps during 230 ms wallpaper crossfades and home entrance;
+                // resting DOCK_CLEAR / full pass immediately restores restBlur on settle.
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+                if ((prevMix.x == 0. && entrance >= 1.) || lifted > 0.)
+#endif
+                {
+                    vec3 soft = texture(softArtwork, cCur).rgb;
+                    float restBlur = mix(.15, .03, edge);
+                    float blur = mix(restBlur, 1., lifted * invSoftLift);
+                    rgb = mix(rgb, soft, blur);
+                }
+#endif
             }
             rgb *= 1. - wallDim;
             if (scene.a < 1.) {
@@ -104,15 +126,14 @@ vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight
         } else {
             rgb = mix(scene.rgb, lower, smoothstep(0., 1., 0.60*c.x + 0.68*c.y));
         }
-#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT)
+#if !defined(DOCK_CLEAR) && !defined(DOCK_SOFT) && !defined(DOCK_LIFT) && !defined(DOCK_ENTRANCE)
         if (prevMix.x > 0.) {
             vec2 cPrev = wallOffset.y != 0.
                 ? clamp(vec2(1. - abs(1. - abs(c.x - wallOffset.y)), c.y), vec2(0.001), vec2(0.999))
                 : c;
-            vec3 prevSoft = texture(prevSoftArtwork, cPrev).rgb;
             vec3 prevRgb;
             if (dockSoftOnly || lifted >= softLift) {
-                prevRgb = prevSoft;
+                prevRgb = texture(prevSoftArtwork, cPrev).rgb;
             } else {
                 float edge = smoothstep(0., 1., slope);
 #if __VERSION__ >= 300
@@ -121,9 +142,14 @@ vec3 dockScene(vec2 p, vec2 refraction, float slope, float lifted, float isLight
 #else
                 prevRgb = texture(prevArtwork, cPrev).rgb;
 #endif
-                float restBlur = mix(.15, .03, edge);
-                float blur = mix(restBlur, 1., lifted * invSoftLift);
-                prevRgb = mix(prevRgb, prevSoft, blur);
+#if !defined(DOCK_SLIDE)
+                if (lifted > 0.) {
+                    vec3 prevSoft = texture(prevSoftArtwork, cPrev).rgb;
+                    float restBlur = mix(.15, .03, edge);
+                    float blur = mix(restBlur, 1., lifted * invSoftLift);
+                    prevRgb = mix(prevRgb, prevSoft, blur);
+                }
+#endif
             }
             prevRgb *= 1. - prevMix.y;
             rgb = mix(rgb, prevRgb, prevMix.x);
@@ -149,7 +175,7 @@ vec4 dockGlass() {
     const float n = 2.32;
     const float bevel = 0.19;
     vec2 side = min(uv, 1. - uv) * vec2(panel.x, 1.);
-#if defined(DOCK_CLEAR) || defined(DOCK_SLIDE)
+#if defined(DOCK_CLEAR) || defined(DOCK_SLIDE) || defined(DOCK_ENTRANCE)
     const float lifted = 0.;
 #else
     float lifted = panel.z;

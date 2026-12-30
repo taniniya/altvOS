@@ -91,6 +91,9 @@ public final class LauncherActivity extends NativeActivity {
     public boolean hasBrandBackdrop(String pkg) {
         return brands != null && brands.hasBackdrop(pkg);
     }
+    public String[] brandBackdropPackages() {
+        return brands == null ? new String[0] : brands.availablePackages();
+    }
     public int brandFrame(String pkg, int current, int w, int h, int art, int soft) {
         return brands == null ? 0 : brands.frame(pkg, current, w, h, art, soft);
     }
@@ -247,7 +250,16 @@ public final class LauncherActivity extends NativeActivity {
         if (first != null) {
             firstCatalogue = null;
             try {
-                return first.get();
+                AppEntry[] cached = first.get();
+                String settingsTitle = Language.t("settings");
+                for (int i = 0; i < cached.length; i++) {
+                    if ("com.altvos.settings".equals(cached[i].packageName)
+                            && !settingsTitle.equals(cached[i].title)) {
+                        cached[i] = new AppEntry();
+                        break;
+                    }
+                }
+                return cached;
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } catch (java.util.concurrent.ExecutionException failed) {

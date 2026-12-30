@@ -1225,6 +1225,281 @@ impl SwitcherTransition {
     }
 }
 
+/// Frame-paced open/close transition for the Control Center panel.
+///
+/// Holds a single warmup frame at 0.004 (on open) or 0.996 (on close) so GPU
+/// lens shaders and the cached `Controls` layer populate cleanly before motion
+/// begins, preventing wall-clock skips on GLES 2 devices.
+#[derive(Default)]
+pub struct PanelTransition {
+    target_open: bool,
+    start_progress: f32,
+    progress: f32,
+    elapsed: f32,
+    duration: f32,
+    last_frame: Option<std::time::Instant>,
+}
+
+pub struct PanelStep {
+    pub progress: Option<f32>,
+    pub redraw: bool,
+}
+
+impl PanelTransition {
+    pub fn step(
+        &mut self,
+        open: bool,
+        instant_close: bool,
+        enable_motion: bool,
+        now: std::time::Instant,
+    ) -> PanelStep {
+        if !open && instant_close {
+            let changed = self.progress != 0.0 || self.target_open;
+            *self = Self::default();
+            return PanelStep {
+                progress: changed.then_some(0.0),
+                redraw: false,
+            };
+        }
+        let target = if open { 1.0 } else { 0.0 };
+        if open != self.target_open {
+            self.target_open = open;
+            if !enable_motion {
+                self.progress = target;
+                self.elapsed = 0.0;
+                self.last_frame = None;
+                return PanelStep {
+                    progress: Some(target),
+                    redraw: false,
+                };
+            }
+            self.start_progress = self.progress;
+            let base = if open { 0.30 } else { 0.26 };
+            self.duration = base * (target - self.progress).abs().max(0.25);
+            self.elapsed = 0.0;
+            self.last_frame = None;
+            if (open && self.progress <= 0.004) || (!open && self.progress >= 0.996) {
+                // Frame 1 just painted with `opened` already at 0.004 (or 0.996),
+                // priming `Controls` and GPU lenses. Start moving immediately on Frame 2.
+                self.progress = if open { 0.004 } else { 0.996 };
+                self.start_progress = self.progress;
+                self.last_frame = Some(now);
+                return PanelStep {
+                    progress: Some(self.progress),
+                    redraw: true,
+                };
+            }
+            self.last_frame = Some(now);
+        } else if (self.progress - target).abs() <= 1e-5 {
+            self.last_frame = None;
+            return PanelStep {
+                progress: None,
+                redraw: false,
+            };
+        }
+
+        let dt = self
+            .last_frame
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| {
+                now.saturating_duration_since(prev)
+                    .as_secs_f32()
+                    .clamp(0.008, 0.034)
+            });
+        self.elapsed = (self.elapsed + dt).min(self.duration);
+        let t = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        let ease = cubic_bezier(0.22, 0.61, 0.36, 1.0, t);
+        self.progress = if t >= 1.0 {
+            target
+        } else {
+            self.start_progress + (target - self.start_progress) * ease
+        };
+        let done = t >= 1.0;
+        if done {
+            self.last_frame = None;
+        }
+        PanelStep {
+            progress: Some(self.progress),
+            redraw: !done,
+        }
+    }
+}
+
+/// Frame-paced subpage slide transition for Settings (`Preferences`).
+#[derive(Default)]
+pub struct PageTransition {
+    seq: i32,
+    active: bool,
+    elapsed: f32,
+    last_frame: Option<std::time::Instant>,
+}
+
+pub struct PageStep {
+    pub progress: Option<f32>,
+    pub redraw: bool,
+}
+
+impl PageTransition {
+    pub fn step(
+        &mut self,
+        seq: i32,
+        has_outgoing: bool,
+        enable_motion: bool,
+        now: std::time::Instant,
+    ) -> PageStep {
+        if !has_outgoing {
+            self.seq = seq;
+            self.active = false;
+            self.elapsed = 0.0;
+            self.last_frame = None;
+            return PageStep {
+                progress: None,
+                redraw: false,
+            };
+        }
+        if seq != self.seq {
+            self.seq = seq;
+            if !enable_motion {
+                self.active = false;
+                self.elapsed = 0.0;
+                self.last_frame = None;
+                return PageStep {
+                    progress: Some(1.0),
+                    redraw: false,
+                };
+            }
+            // Frame 1 just finished laying out and rasterizing the new page's text;
+            // begin advancing smoothly on Frame 2 without wall-clock skips.
+            self.active = true;
+            self.elapsed = 0.0;
+            self.last_frame = Some(now);
+            return PageStep {
+                progress: Some(0.001),
+                redraw: true,
+            };
+        }
+        if !self.active {
+            return PageStep {
+                progress: None,
+                redraw: false,
+            };
+        }
+        const PAGE_DUR: f32 = 0.26;
+        let dt = self
+            .last_frame
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| {
+                now.saturating_duration_since(prev)
+                    .as_secs_f32()
+                    .clamp(0.008, 0.034)
+            });
+        self.elapsed = (self.elapsed + dt).min(PAGE_DUR);
+        let p = (self.elapsed / PAGE_DUR).clamp(0.0, 1.0);
+        if p >= 1.0 {
+            self.active = false;
+            self.last_frame = None;
+        }
+        PageStep {
+            progress: Some(p),
+            redraw: p < 1.0,
+        }
+    }
+}
+
+/// Frame-paced home entrance animation (`entrance: 0 -> 1`).
+///
+/// Advances strictly in `AfterRendering` with bounded `dt` so cold shader
+/// compiles, display wake-from-sleep hiccups, or wallpaper uploads never cause
+/// wall-clock jumps in the rising Dock and zooming backdrop.
+#[derive(Default)]
+pub struct EntranceTransition {
+    active: bool,
+    elapsed: f32,
+    progress: f32,
+    last_frame: Option<std::time::Instant>,
+}
+
+pub struct EntranceStep {
+    pub progress: Option<f32>,
+    pub redraw: bool,
+}
+
+impl EntranceTransition {
+    pub fn step(
+        &mut self,
+        starting: bool,
+        enable_motion: bool,
+        now: std::time::Instant,
+    ) -> EntranceStep {
+        if starting {
+            let changed = self.active || self.progress != 0.0;
+            self.active = false;
+            self.elapsed = 0.0;
+            self.progress = 0.0;
+            self.last_frame = None;
+            return EntranceStep {
+                progress: changed.then_some(0.0),
+                redraw: false,
+            };
+        }
+        if !enable_motion {
+            let changed = self.progress < 1.0 || self.active;
+            self.active = false;
+            self.elapsed = 0.72;
+            self.progress = 1.0;
+            self.last_frame = None;
+            return EntranceStep {
+                progress: changed.then_some(1.0),
+                redraw: false,
+            };
+        }
+        const ENTRANCE_DUR: f32 = 0.72;
+        if !self.active {
+            if self.progress >= 1.0 {
+                return EntranceStep {
+                    progress: None,
+                    redraw: false,
+                };
+            }
+            // Frame 0 just painted at entrance == 0.0 with textures/Optics warm;
+            // start motion cleanly on Frame 1 with one nominal 60 Hz step.
+            self.active = true;
+            self.elapsed = 1.0 / 60.0;
+            self.last_frame = Some(now);
+            let t = (self.elapsed / ENTRANCE_DUR).clamp(0.0, 1.0);
+            self.progress = cubic_bezier(0.24, 0.38, 0.23, 1.0, t);
+            return EntranceStep {
+                progress: Some(self.progress),
+                redraw: true,
+            };
+        }
+        let dt = self
+            .last_frame
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| {
+                now.saturating_duration_since(prev)
+                    .as_secs_f32()
+                    .clamp(0.008, 0.034)
+            });
+        self.elapsed = (self.elapsed + dt).min(ENTRANCE_DUR);
+        let t = (self.elapsed / ENTRANCE_DUR).clamp(0.0, 1.0);
+        let done = t >= 1.0;
+        self.progress = if done {
+            1.0
+        } else {
+            cubic_bezier(0.24, 0.38, 0.23, 1.0, t)
+        };
+        if done {
+            self.active = false;
+            self.last_frame = None;
+        }
+        EntranceStep {
+            progress: Some(self.progress),
+            redraw: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1862,5 +2137,132 @@ mod tests {
             }
         }
         assert!((9..=12).contains(&cframes), "got {cframes}");
+    }
+
+    #[test]
+    fn panel_transition_paces_open_reverse_and_instant_close() {
+        let mut pt = PanelTransition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // Idle closed emits no redraw.
+        assert!(!pt.step(false, false, true, now).redraw);
+
+        // Opening starts with a warmup frame at 0.004, then advances monotonically to 1.0.
+        let s0 = pt.step(true, false, true, now);
+        assert_eq!(s0.progress, Some(0.004));
+        assert!(s0.redraw);
+        let mut prev = 0.004;
+        let mut frames = 0;
+        loop {
+            now += tick;
+            let s = pt.step(true, false, true, now);
+            let p = s.progress.unwrap();
+            assert!(p >= prev && p <= 1.0);
+            prev = p;
+            frames += 1;
+            if !s.redraw {
+                break;
+            }
+        }
+        assert_eq!(prev, 1.0);
+        assert!((17..=20).contains(&frames), "open frames={frames}");
+
+        // Closing begins with warmup at 0.996 and reverses cleanly mid-flight.
+        now += tick;
+        let c0 = pt.step(false, false, true, now);
+        assert_eq!(c0.progress, Some(0.996));
+        for _ in 0..4 {
+            now += tick;
+            pt.step(false, false, true, now);
+        }
+        now += tick;
+        let mid = pt.step(false, false, true, now).progress.unwrap();
+        assert!(mid > 0.2 && mid < 0.85, "mid={mid}");
+
+        // Mid-flight reopen increases smoothly from `mid`.
+        now += tick;
+        let rev = pt.step(true, false, true, now).progress.unwrap();
+        assert!(rev > mid && rev < 1.0, "rev={rev} from mid={mid}");
+
+        // Instant close snaps to 0.0 with no further redraw.
+        let snap = pt.step(false, true, true, now);
+        assert_eq!(snap.progress, Some(0.0));
+        assert!(!snap.redraw);
+    }
+
+    #[test]
+    fn page_transition_paces_subpage_slide_and_resets_when_settled() {
+        let mut pgt = PageTransition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // No outgoing page -> idle.
+        assert!(!pgt.step(0, false, true, now).redraw);
+
+        // New page sequence emits warmup at 0.001, then smoothly reaches 1.0.
+        let s0 = pgt.step(1, true, true, now);
+        assert_eq!(s0.progress, Some(0.001));
+        assert!(s0.redraw);
+        let mut prev = 0.001;
+        let mut frames = 0;
+        loop {
+            now += tick;
+            let s = pgt.step(1, true, true, now);
+            let p = s.progress.unwrap();
+            assert!(p >= prev && p <= 1.0);
+            prev = p;
+            frames += 1;
+            if !s.redraw {
+                break;
+            }
+        }
+        assert_eq!(prev, 1.0);
+        assert!((14..=17).contains(&frames), "page frames={frames}");
+
+        // Motion disabled snaps immediately to 1.0.
+        let snap = pgt.step(2, true, false, now);
+        assert_eq!(snap.progress, Some(1.0));
+        assert!(!snap.redraw);
+    }
+
+    #[test]
+    fn entrance_transition_paces_startup_and_resets_on_reenter() {
+        let mut et = EntranceTransition::default();
+        let mut now = Instant::now();
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+
+        // Held at 0 while starting is true (zero wasted redraws).
+        let hold = et.step(true, true, now);
+        assert_eq!(hold.progress, None);
+        assert!(!hold.redraw);
+
+        // Once starting clears, advances monotonically over ~43 frames to 1.0.
+        let mut prev = 0.0;
+        let mut frames = 0;
+        loop {
+            let s = et.step(false, true, now);
+            let p = s.progress.unwrap();
+            assert!(p >= prev && p <= 1.0);
+            prev = p;
+            frames += 1;
+            if p >= 1.0 {
+                assert!(s.redraw, "final settled frame must paint once at 1.0");
+                break;
+            }
+            now += tick;
+        }
+        assert!((41..=45).contains(&frames), "entrance frames={frames}");
+        assert!(!et.step(false, true, now + tick).redraw);
+
+        // Re-entering home (wake from sleep) resets cleanly back to 0.0.
+        let reset = et.step(true, true, now + tick * 2);
+        assert_eq!(reset.progress, Some(0.0));
+        assert!(!reset.redraw);
+
+        // Motion disabled snaps immediately to 1.0.
+        let snap = et.step(false, false, now + tick * 3);
+        assert_eq!(snap.progress, Some(1.0));
+        assert!(!snap.redraw);
     }
 }

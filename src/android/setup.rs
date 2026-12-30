@@ -22,6 +22,7 @@ impl State {
         if command == 0 && ui.get_setup_page() == 0 {
             self.android.preview_language(ui.get_setup_language());
             self.android.apply_copy(ui);
+            self.refresh_settings_title(ui);
         }
         let status = self
             .android

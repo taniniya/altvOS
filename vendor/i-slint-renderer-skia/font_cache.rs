@@ -53,6 +53,77 @@ impl FontCache {
         }).as_ref()
     }
 
+    #[cfg(target_os = "android")]
+    fn match_system_face(
+        &self,
+        source: &i_slint_common::sharedfontique::skrifa::FontRef<'_>,
+    ) -> Option<skia_safe::Typeface> {
+        use i_slint_common::sharedfontique::skrifa::MetadataProvider;
+        let manager = self.font_mgr.get_or_init(skia_safe::FontMgr::new);
+        let style = skia_style(source);
+        let normal = skia_safe::FontStyle::normal();
+        let charmap = source.charmap();
+
+        if charmap.map(0x4e00u32).is_some() {
+            for bcp47 in [
+                &["zh-Hans"][..],
+                &["zh-CN"][..],
+                &["zh-Hant"][..],
+                &["zh-TW"][..],
+                &["zh-HK"][..],
+                &["ja"][..],
+                &["ko"][..],
+                &[][..],
+            ] {
+                for candidate_style in [style, normal] {
+                    if let Some(face) = manager.match_family_style_character(
+                        "sans-serif",
+                        candidate_style,
+                        bcp47,
+                        0x4e00,
+                    ) && matches_source(source, &face)
+                    {
+                        return Some(face);
+                    }
+                    if candidate_style == normal {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if charmap.map(0x0627u32).is_some() {
+            for bcp47 in [&["ar"][..], &["und-Arab"][..], &[][..]] {
+                for candidate_style in [style, normal] {
+                    if let Some(face) = manager.match_family_style_character(
+                        "sans-serif",
+                        candidate_style,
+                        bcp47,
+                        0x0627,
+                    ) && matches_source(source, &face)
+                    {
+                        return Some(face);
+                    }
+                    if candidate_style == normal {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if charmap.map(b'A' as u32).is_some() {
+            for family in ["sans-serif", "Roboto"] {
+                if let Some(face) = manager.match_family_style(family, style)
+                    && matches_source(source, &face)
+                {
+                    return Some(face);
+                }
+            }
+        }
+
+        None
+    }
+
     pub fn font_with_variations(
         &mut self,
         font: &parley::FontData,
@@ -105,23 +176,25 @@ impl FontCache {
 
     fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
         // new_from_data copies the complete file into a SkStream. Android
-        // already maps the colour emoji font. Only reuse the system face when
-        // its SFNT identity and glyph mapping match the face chosen by Parley.
+        // already maps system fonts (Roboto, CJK TTC, Arabic, colour emoji).
+        // Reuse the system face whenever its SFNT identity and glyph mapping
+        // match the face chosen by Parley, avoiding multi-MiB heap copies.
         #[cfg(target_os = "android")]
         if let Ok(source) = i_slint_common::sharedfontique::skrifa::FontRef::from_index(
-                font.data.as_ref(), font.index,
-            )
-            && source.table_data(i_slint_common::sharedfontique::skrifa::Tag::new(b"CBDT")).is_some()
-            && let Some(face) = self.system_emoji()
-            && [b"head", b"maxp", b"cmap"].iter().all(|tag| {
-                let Some(table) = source.table_data(i_slint_common::sharedfontique::skrifa::Tag::new(*tag)) else {
-                    return false;
-                };
-                face.copy_table_data(u32::from_be_bytes(**tag))
-                    .is_some_and(|data| data.as_bytes() == table.as_bytes())
-            })
-        {
-            return Some(face.clone());
+            font.data.as_ref(),
+            font.index,
+        ) {
+            if source
+                .table_data(i_slint_common::sharedfontique::skrifa::Tag::new(b"CBDT"))
+                .is_some()
+                && let Some(face) = self.system_emoji()
+                && matches_source(&source, face)
+            {
+                return Some(face.clone());
+            }
+            if let Some(face) = self.match_system_face(&source) {
+                return Some(face);
+            }
         }
         let manager = self.font_mgr.get_or_init(skia_safe::FontMgr::new);
         let typeface = manager.new_from_data(
@@ -146,6 +219,37 @@ impl FontCache {
 
         typeface
     }
+}
+
+#[cfg(target_os = "android")]
+fn matches_source(
+    source: &i_slint_common::sharedfontique::skrifa::FontRef<'_>,
+    face: &skia_safe::Typeface,
+) -> bool {
+    [b"head", b"maxp", b"cmap"].iter().all(|tag| {
+        let Some(table) = source.table_data(i_slint_common::sharedfontique::skrifa::Tag::new(*tag))
+        else {
+            return false;
+        };
+        face.copy_table_data(u32::from_be_bytes(**tag))
+            .is_some_and(|data| data.as_bytes() == table.as_bytes())
+    })
+}
+
+#[cfg(target_os = "android")]
+fn skia_style(
+    source: &i_slint_common::sharedfontique::skrifa::FontRef<'_>,
+) -> skia_safe::FontStyle {
+    use i_slint_common::sharedfontique::skrifa::MetadataProvider;
+    use i_slint_common::sharedfontique::skrifa::attribute::Style;
+    let attrs = source.attributes();
+    let weight = skia_safe::font_style::Weight::from(attrs.weight.value().round() as i32);
+    let slant = match attrs.style {
+        Style::Italic => skia_safe::font_style::Slant::Italic,
+        Style::Oblique(_) => skia_safe::font_style::Slant::Oblique,
+        Style::Normal => skia_safe::font_style::Slant::Upright,
+    };
+    skia_safe::FontStyle::new(weight, skia_safe::font_style::Width::NORMAL, slant)
 }
 
 thread_local! {

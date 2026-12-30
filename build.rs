@@ -13,7 +13,21 @@ fn main() {
     // Bake the common surfaces once so focus animation only scales cached textures.
     let tile_hi = GrayImage::from_raw(600, 360, corners::tile(600, 360)).unwrap();
     let tile = GrayImage::from_raw(320, 192, corners::tile(320, 192)).unwrap();
-    std::fs::write(out.join("banner.mask"), corners::tile(270, 162)).unwrap();
+    let banner_mask_raw = corners::tile(270, 162);
+    let banner_mask = GrayImage::from_raw(270, 162, banner_mask_raw.clone()).unwrap();
+    std::fs::write(out.join("banner.mask"), &banner_mask_raw).unwrap();
+    let banner_shine = GrayImage::from_fn(270, 162, |x, y| {
+        let alpha = banner_mask[(x, y)][0];
+        let inner = if x >= 1 && y >= 1 && x < 269 && y < 161 {
+            banner_mask[((x - 1) * 269 / 267, (y - 1) * 161 / 159)][0]
+        } else {
+            0
+        };
+        let light = (1.0 - y as f32 / 162.0).powi(3);
+        let rim = alpha.saturating_sub(inner) as f32 * (0.12 + 0.29 * light);
+        image::Luma([(rim + alpha as f32 * light * 0.042) as u8])
+    });
+    std::fs::write(out.join("banner-shine.a8"), banner_shine.as_raw()).unwrap();
     println!("cargo:rerun-if-changed=src/gear.rs");
     let gear_hi = gear::render();
     let gear = imageops::resize(&gear_hi, 480, 480, imageops::FilterType::Lanczos3);
@@ -24,7 +38,25 @@ fn main() {
     });
     let small = imageops::resize(&gear_hi, 312, 312, imageops::FilterType::Lanczos3);
     imageops::overlay(&mut settings_hi, &small, 144, 24);
-    let settings = imageops::resize(&settings_hi, 320, 192, imageops::FilterType::Lanczos3);
+    let mut settings = imageops::resize(&settings_hi, 320, 192, imageops::FilterType::Lanczos3);
+    // Bake resting 0.54x overhead glass sheen directly onto settings.rgba so resting
+    // Settings tiles skip the extra masks[5] blended pass while keeping focus boost identical.
+    for (x, y, px) in settings.enumerate_pixels_mut() {
+        let alpha = tile[(x, y)][0];
+        let inner = if x >= 1 && y >= 1 && x < 319 && y < 191 {
+            tile[((x - 1) * 319 / 317, (y - 1) * 191 / 189)][0]
+        } else {
+            0
+        };
+        let light = (1.0 - y as f32 / 192.0).powi(3);
+        let rim = alpha.saturating_sub(inner) as f32 * (0.12 + 0.29 * light);
+        let shine = ((rim + alpha as f32 * light * 0.042) * 0.54 / 255.0).clamp(0.0, 1.0);
+        if shine > 0.0 && px.0[3] > 0 {
+            for c in &mut px.0[..3] {
+                *c = (*c as f32 + (255.0 - *c as f32) * shine).round().min(255.0) as u8;
+            }
+        }
+    }
     std::fs::write(out.join("settings.rgba"), settings.as_raw()).unwrap();
     // Match blurred_icon's transparent padding and sigma at half resolution.
     let mut padded = RgbaImage::new(400, 240);

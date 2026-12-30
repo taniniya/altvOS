@@ -1,6 +1,6 @@
 //! One image job and at most one panel refresh, sharing a JNI worker.
 //! Only owned data crosses threads. Slint Images stay on the event loop.
-use super::{Android, Launcher, load_icon};
+use super::{Android, Launcher, RawApp, load_icon};
 pub(super) use i_slint_renderer_skia::RasterBuffer as Pixels;
 use jni::objects::GlobalRef;
 use std::sync::{Arc, mpsc};
@@ -20,6 +20,7 @@ pub(super) struct Poster {
 
 pub(super) enum Job {
     Panel,
+    Catalogue,
     Icons(Vec<(usize, GlobalRef)>),
     Cards,
     Neighbor,
@@ -63,16 +64,21 @@ struct Request {
 pub(super) struct Loader {
     send: mpsc::Sender<Request>,
     receive: mpsc::Receiver<(u64, Output)>,
+    catalogue_rx: mpsc::Receiver<Result<(Vec<RawApp>, String), String>>,
     pub busy: bool,
     panel_pending: Arc<std::sync::atomic::AtomicBool>,
+    catalogue_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Loader {
     pub fn new(android: Arc<Android>) -> std::io::Result<Self> {
         let (send, requests) = mpsc::channel::<Request>();
         let (results, receive) = mpsc::channel();
+        let (catalogue_tx, catalogue_rx) = mpsc::channel();
         let panel_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let catalogue_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pending = panel_pending.clone();
+        let cat_pending = catalogue_pending.clone();
         std::thread::Builder::new()
             .name("altvos-images".into())
             .spawn(move || {
@@ -111,6 +117,18 @@ impl Loader {
                                     ui.set_parental(value);
                                 }
                             });
+                            continue;
+                        }
+                        Job::Catalogue => {
+                            let res = android.raw_apps().map_err(|e| e.to_string());
+                            cat_pending.store(false, std::sync::atomic::Ordering::Release);
+                            if catalogue_tx.send(res).is_err()
+                                || ui
+                                    .upgrade_in_event_loop(|ui| ui.invoke_images_ready())
+                                    .is_err()
+                            {
+                                break;
+                            }
                             continue;
                         }
                         Job::Icons(entries) => Output::Icons(
@@ -156,9 +174,34 @@ impl Loader {
         Ok(Self {
             send,
             receive,
+            catalogue_rx,
             busy: false,
             panel_pending,
+            catalogue_pending,
         })
+    }
+
+    pub fn refresh_catalogue(&self, ui: &Launcher) {
+        use slint::ComponentHandle;
+        use std::sync::atomic::Ordering;
+        if !self.catalogue_pending.swap(true, Ordering::AcqRel) {
+            let request = Request {
+                job: Job::Catalogue,
+                ui: ui.as_weak(),
+                epoch: 0,
+            };
+            if self.send.send(request).is_err() {
+                self.catalogue_pending.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn completed_catalogue(&mut self) -> Option<Result<(Vec<RawApp>, String), String>> {
+        let mut latest = None;
+        while let Ok(res) = self.catalogue_rx.try_recv() {
+            latest = Some(res);
+        }
+        latest
     }
 
     pub fn refresh_panel(&self, ui: &Launcher) {

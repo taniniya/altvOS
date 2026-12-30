@@ -200,8 +200,10 @@ final class QuickControls {
                     add(Language.t("quick.find_app"), term, "q:search");
                     section(Language.t("quick.android_search"), id);
                     if (!term.isEmpty()) {
+                        Locale loc = Language.locale();
+                        String needle = term.toLowerCase(loc);
                         for (LauncherActivity.AppEntry a : host.installedApps())
-                            if (a.info != null && a.title.toLowerCase(Locale.ROOT).contains(term.toLowerCase(Locale.ROOT)))
+                            if (a.info != null && a.title.toLowerCase(loc).contains(needle))
                                 add(a.title, "", "q:launch:" + a.packageName);
                         if (menu.size()==2) add(Language.t("quick.no_matches"), "", "");
                     }

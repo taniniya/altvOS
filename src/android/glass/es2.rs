@@ -43,6 +43,7 @@ pub(super) struct Dock {
     soft: Option<DockProgram>,
     lift: Option<DockProgram>,
     slide: Option<DockProgram>,
+    entrance_prog: Option<DockProgram>,
     triangle: glow::Buffer,
     target: glow::Framebuffer,
     output: glow::Texture,
@@ -140,6 +141,7 @@ impl Dock {
                     soft: DockProgram::variant(gl, &source, "DOCK_SOFT"),
                     lift: DockProgram::variant(gl, &source, "DOCK_LIFT"),
                     slide: DockProgram::variant(gl, &source, "DOCK_SLIDE"),
+                    entrance_prog: DockProgram::variant(gl, &source, "DOCK_ENTRANCE"),
                     triangle,
                     target,
                     output,
@@ -170,9 +172,15 @@ impl Dock {
             gl.delete_framebuffer(self.target);
             gl.delete_buffer(self.triangle);
             gl.delete_program(self.base.shader);
-            for program in [self.clear, self.soft, self.lift, self.slide]
-                .into_iter()
-                .flatten()
+            for program in [
+                self.clear,
+                self.soft,
+                self.lift,
+                self.slide,
+                self.entrance_prog,
+            ]
+            .into_iter()
+            .flatten()
             {
                 gl.delete_program(program.shader);
             }
@@ -207,6 +215,21 @@ impl Dock {
         }
         let focus = ui.get_glint();
         let dock_scene = scene.quantize_for_dock();
+        // Frame 0 of TexToTex is 100% prev_texture: keep the already-rendered Dock
+        // texture untouched so the freshly uploaded 8.3 MiB texture never stalls Frame 0.
+        if dock_scene.prev_mix[0] >= 0.9999
+            && self.last.is_some_and(|(prev, prev_focus)| {
+                prev_focus == focus
+                    && prev.prev_mix[0] == 0.
+                    && prev.size == dock_scene.size
+                    && prev.top == dock_scene.top
+                    && prev.dimming == dock_scene.dimming
+                    && prev.wall_offset[0] == dock_scene.wall_offset[1]
+                    && prev.wall_dim == dock_scene.prev_mix[1]
+            })
+        {
+            return Ok(());
+        }
         if self.last == Some((dock_scene, focus)) {
             return Ok(());
         }
@@ -241,6 +264,14 @@ impl Dock {
             } else {
                 self.lift.as_ref()
             }
+        } else if s.wall > 0
+            && s.entrance < 1.
+            && s.tint_art[3] == 1.
+            && s.dimming == 0.
+            && s.prev_mix[0] == 0.
+            && s.wall_offset[0] == 0.
+        {
+            self.entrance_prog.as_ref()
         } else if s.wall > 0
             && s.entrance == 1.
             && s.tint_art[3] == 1.

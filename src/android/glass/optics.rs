@@ -225,6 +225,24 @@ impl Optics {
         }
         let changed = self.poster != image;
         let need_full_upgrade = !fast_clock_only && !self.field_full_ready;
+        // Frame 0 of TexToTex is 100% previous texture: keep the settled clock field
+        // untouched so nothing in Frame 0 stalls on the freshly uploaded 8.3 MiB art.
+        if !open
+            && !allocated
+            && !changed
+            && scene.prev_mix[0] >= 0.9999
+            && self.last.is_some_and(|(prev, prev_layout, pw, pf)| {
+                !prev_layout.open
+                    && pw == clock_wq
+                    && pf == clock_fq
+                    && prev.size == field_scene.size
+                    && prev.dimming == field_scene.dimming
+                    && prev.wall_offset[0] == field_scene.wall_offset[1]
+                    && prev.wall_dim == field_scene.prev_mix[1]
+            })
+        {
+            return;
+        }
         if !allocated
             && !changed
             && !need_full_upgrade

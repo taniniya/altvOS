@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "revision": 2,
   "items": [
     {
       "id": "youtube",
@@ -17,7 +18,7 @@
     {
       "id": "netflix",
       "file": "app/src/main/assets/brands/netflix.webp",
-      "sha256": "9ea005f69cb745ccde1b420a353687ddc85eec0397348b85084234d64adaf559",
+      "sha256": "7d39047dadf9d2713ee1fe90e2f525b4b5f405d9460cc5375d9d8a5663536ff1",
       "packages": [
         "com.netflix.ninja"
       ]
@@ -25,7 +26,7 @@
     {
       "id": "disney",
       "file": "app/src/main/assets/brands/disney.webp",
-      "sha256": "44616fc1bfaa9ee65d3a5e190ee8666c7342105e65aa27ab5c4069adc7dc022f",
+      "sha256": "2086e655a08fbc2a147f46eb3a414f393da6fbdb918995916a0f465fca3c1271",
       "packages": [
         "com.disney.disneyplus"
       ]
@@ -41,7 +42,7 @@
     {
       "id": "kinopoisk",
       "file": "app/src/main/assets/brands/kinopoisk.webp",
-      "sha256": "86bd86c1d8da0a5fc16e42279ed919a71a39343c3148febcbe3597ab5ca549aa",
+      "sha256": "9b0eb40a238812506d25e93cdae27f235d99dd909bf8469d1a045963248942ee",
       "packages": [
         "ru.kinopoisk.tv",
         "ru.kinopoisk"
@@ -50,7 +51,7 @@
     {
       "id": "ivi",
       "file": "app/src/main/assets/brands/ivi.webp",
-      "sha256": "028122d30f496b61a1524e94b174815954c66fc812bb9dc11e28b6eaef9e2f82",
+      "sha256": "88a4e962c7f57bf36ff7e1b7a497e8b779d89d99896b0239128493e8e1ce1d89",
       "packages": [
         "ru.ivi.client"
       ]
@@ -58,7 +59,7 @@
     {
       "id": "lampa",
       "file": "app/src/main/assets/brands/lampa.webp",
-      "sha256": "7a21aee8157178047b6aa4be8fd2cc8eb0ceeed244cfc980e916f3951564bb53",
+      "sha256": "c575b4bf03c3129ebe44e3a803a4fca65b6742809fad3e907512940306b485d3",
       "packages": [
         "top.rootu.lampa",
         "com.lampa.app",
@@ -68,7 +69,7 @@
     {
       "id": "rutube",
       "file": "app/src/main/assets/brands/rutube.webp",
-      "sha256": "34e4f995af264dc1c3ab6668747a8ad28ab87feaff9f7fd3a934c772906fc490",
+      "sha256": "c4d8d9f491fa8bcf2f19198f0c8c7b88d3f7d8c5338ec3cafcc9e9cb5dcda2e9",
       "packages": [
         "ru.rutube.app.tv",
         "ru.rutube.app"
@@ -77,7 +78,7 @@
     {
       "id": "vkvideo",
       "file": "app/src/main/assets/brands/vkvideo.webp",
-      "sha256": "b4b53da0d34a47275bf4fc6252cdc0c79e561b4d731fc6f508981ef0e35002a9",
+      "sha256": "3f6a7bd13f39cab9479ce78d8b08231605ce08ad455c0f877f3e9a888c49bb90",
       "packages": [
         "com.vk.tv",
         "com.vk.vkvideo"
@@ -86,7 +87,7 @@
     {
       "id": "plex",
       "file": "app/src/main/assets/brands/plex.webp",
-      "sha256": "505e44432e6e84f73b421157218ee34f5c3be6e80d7102880cc6f77f74edf508",
+      "sha256": "3b013b5a5154e3770998c6ddd2a6aeac1d43d464ed4501e226a69c3c99d9fdc0",
       "packages": [
         "com.plexapp.android"
       ]
@@ -94,9 +95,173 @@
     {
       "id": "spotify",
       "file": "app/src/main/assets/brands/spotify.webp",
-      "sha256": "49e74a4ee5989b5fc55fd368c4996aac3a0f2ec1ac923eb198442e1d9949395a",
+      "sha256": "c0099c40ff60a5f3e5cdc73eaaba8c9f2a035ecfecf8855ced4150c6bd160ba5",
       "packages": [
         "com.spotify.tv.android"
+      ]
+    },
+    {
+      "id": "appletv",
+      "file": "brands/appletv.webp",
+      "sha256": "0d4b464062760e472200fb7cc281aad1309a630590e6fd132c8b73700d74fbb2",
+      "packages": [
+        "com.apple.atve.androidtv.appletv",
+        "com.apple.atve.sony.appletv",
+        "com.apple.atve.amazon.appletv"
+      ]
+    },
+    {
+      "id": "amediateka",
+      "file": "brands/amediateka.webp",
+      "sha256": "2deb0b9b4aa9e22c385507ecb4cc4504519b7926c3a990e6a68eb60ce3932e81",
+      "packages": [
+        "com.amdteka",
+        "com.amediateka.amediateka",
+        "ru.amediateka.amediateka",
+        "ru.amediateka"
+      ]
+    },
+    {
+      "id": "viju",
+      "file": "brands/viju.webp",
+      "sha256": "b006b06260d66947eafef03ef5bd9cc0df8b89d028bec1489c62d588bc5f3abc",
+      "packages": [
+        "ru.viju.app",
+        "com.viasat.viju",
+        "com.viju.android.app",
+        "com.viju",
+        "ru.viasat.viju"
+      ]
+    },
+    {
+      "id": "megogo",
+      "file": "brands/megogo.webp",
+      "sha256": "791632119652cf326c50eba8b94f916c126b363eba7929eebc273aa417565e0a",
+      "packages": [
+        "com.megogo.application",
+        "net.megogo.tv"
+      ]
+    },
+    {
+      "id": "smotrim",
+      "file": "brands/smotrim.webp",
+      "sha256": "0c44e401d4001abb2687716fc1aa8b647b04bd2470727e42ca56800ad4637a25",
+      "packages": [
+        "com.vgtrk.smotrim",
+        "ru.vgtrk.smotrim",
+        "ru.vgtrk.smotrim.tv"
+      ]
+    },
+    {
+      "id": "tidal",
+      "file": "brands/tidal.webp",
+      "sha256": "d41654fe4ee516634a03f21a0400669f42f25420eee8338c900c4997a2c59db8",
+      "packages": [
+        "com.aspiro.tidal"
+      ]
+    },
+    {
+      "id": "soundcloud",
+      "file": "brands/soundcloud.webp",
+      "sha256": "efc336e867eedfe3a1397610f4bedd62421259a2848ba1c58fda0c9c3c9aa986",
+      "packages": [
+        "com.soundcloud.android"
+      ]
+    },
+    {
+      "id": "okko",
+      "file": "brands/okko.webp",
+      "sha256": "cefb90a761b2178a97f92e4327d3af5456fb7e6ed710c34debbfd445d4c46f44",
+      "packages": [
+        "ru.more.play",
+        "ru.okko.android",
+        "ru.okko.tv",
+        "ru.okko.androidtv"
+      ]
+    },
+    {
+      "id": "wink",
+      "file": "brands/wink.webp",
+      "sha256": "2e2432bb03cd16367cb04224933733b638f0de5f6fcabbd9d25341d520d6c766",
+      "packages": [
+        "ru.rt.video.app.tv",
+        "ru.rt.video.app.mobile"
+      ]
+    },
+    {
+      "id": "start",
+      "file": "brands/start.webp",
+      "sha256": "90425814698ed6404f105fc5ec48074554e1ef743ee62644389d3f319af72aad",
+      "packages": [
+        "ru.start.androidtv",
+        "ru.start.androidmobile"
+      ]
+    },
+    {
+      "id": "kion",
+      "file": "brands/kion.webp",
+      "sha256": "d97aede0510d67445c9169ce17602acb697ba71ffa5d6b9e914ee6e91d363bd7",
+      "packages": [
+        "ru.mts.mtstv",
+        "ru.mts.kion"
+      ]
+    },
+    {
+      "id": "premier",
+      "file": "brands/premier.webp",
+      "sha256": "56c498360185425fdcb130c6da748bc17c74d015fbdbd4868cf326305d8e902d",
+      "packages": [
+        "gpm.tnt_premier",
+        "tnt.premier",
+        "ru.tnt_premier.tntpremier",
+        "ru.premier.tv"
+      ]
+    },
+    {
+      "id": "youtubemusic",
+      "file": "brands/youtubemusic.webp",
+      "sha256": "2f0fc52f12d003acf160fe0c4e6710022de0d98fcfe753d78fa2b8dd8b3cd6b1",
+      "packages": [
+        "com.google.android.apps.youtube.music",
+        "com.google.android.youtube.tvmusic"
+      ]
+    },
+    {
+      "id": "twitch",
+      "file": "brands/twitch.webp",
+      "sha256": "3e517dc8d4af9b399156a6dc7d87c54dfcaa74af3b7a738e908ce06a967aff3c",
+      "packages": [
+        "tv.twitch.android.app",
+        "com.fgl27.twitch"
+      ]
+    },
+    {
+      "id": "hbomax",
+      "file": "brands/hbomax.webp",
+      "sha256": "74c184cb4348d7915ecc669899560faba6bf49d9b0d00854038ef9c748ebf33f",
+      "packages": [
+        "com.wbd.stream",
+        "com.hbo.hbonow"
+      ]
+    },
+    {
+      "id": "deezer",
+      "file": "brands/deezer.webp",
+      "sha256": "4442bd4a1b30360d1c448f0d8d44d19460982c4c139cd6c183a41663a311606b",
+      "packages": [
+        "deezer.android.app",
+        "deezer.android.tv"
+      ]
+    },
+    {
+      "id": "matchtv",
+      "file": "brands/matchtv.webp",
+      "sha256": "d1b23b6ede995a8a7ad2f11befeaf708810a0338362699db1f34920cb0665a7e",
+      "packages": [
+        "com.match.club",
+        "com.matchtv.rustore",
+        "com.matchtv.app",
+        "ru.matchtv.androidtv"
       ]
     }
   ]

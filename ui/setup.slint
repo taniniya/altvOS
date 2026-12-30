@@ -17,9 +17,10 @@ component Choice inherits Rectangle {
         background:@linear-gradient(180deg,white,#ebedf0); opacity:root.zoom;
     }
     Text {
+        x:root.u*0.24; width:parent.width - root.u*0.48; height:parent.height;
         text:root.label; font-size:root.u*0.24; font-weight:root.selected ? 500 : 600;
         color:root.selected ? #151a22 : white;
-        horizontal-alignment:center; vertical-alignment:center;
+        horizontal-alignment:center; vertical-alignment:center; overflow:elide;
     }
 }
 
@@ -87,7 +88,8 @@ component Greeting inherits Rectangle {
         }
     }
     Text {
-        width:root.width; y:root.height*0.91; horizontal-alignment:center;
+        x:root.u*0.8; width:root.width - root.u*1.6; y:root.height*0.91;
+        horizontal-alignment:center; wrap:word-wrap;
         text:root.ok-hint;
         font-size:root.u*0.23; color:white; font-weight:600;
     }
@@ -120,29 +122,42 @@ export component SetupScreen inherits Rectangle {
         Rectangle { background:@linear-gradient(180deg,#0076acc7,#02689f8f 35%,#0066ac79 66%,#00346390); }
         Rectangle { border-radius:parent.border-radius; border-width:root.u*0.019; border-color:#50ecff69; }
         Text {
-            x:root.u*0.41; y:root.u*0.36; width:root.u*5.38;
+            x:root.u*0.41; y:root.u*0.34; width:root.u*5.38;
             text:root.title; font-size:root.u*0.35; font-weight:700; color:white;
-            horizontal-alignment: root.rtl ? right : left;
+            horizontal-alignment: root.rtl ? right : left; overflow:elide;
         }
         Text {
-            x:root.u*0.41; y:root.u*0.82; width:root.u*5.38;
-            text:root.body; font-size:root.u*0.22; font-weight:500; color:#f1fcff;
+            x:root.u*0.41; y:root.u*0.78; width:root.u*5.38;
+            text:root.body; font-size:root.u*0.215; font-weight:500; color:#f1fcff;
             wrap:word-wrap; horizontal-alignment: root.rtl ? right : left;
         }
-        for label[i] in root.languages: Rectangle {
-            property <bool> current: i==root.language;
-            x:root.u*0.55; y:root.u*(1.48 + i*0.60);
-            width:root.u*5.1; height:root.u*0.52; border-radius:self.height/2;
-            background: current ? #fffffff2 : #409fe581;
-            Text {
-                text:label; width:parent.width; height:parent.height;
-                horizontal-alignment:center; vertical-alignment:center;
-                font-size:root.u*0.24; font-weight: current ? 600 : 500;
-                color: current ? #151a22 : white;
+        Rectangle {
+            property <length> pitch: root.u*0.58;
+            property <int> first: max(0, min(root.languages.length - 7, root.language - 3));
+            property <length> scroll-offset: first * pitch;
+            animate scroll-offset { duration:140ms; easing:ease-out; }
+            x:root.u*0.45; y:root.u*1.52;
+            width:root.u*5.30; height:root.u*4.34; clip:true;
+            for label[i] in root.languages: Rectangle {
+                property <bool> current: i==root.language;
+                x:root.u*0.10; y:root.u*0.10 + i*parent.pitch - parent.scroll-offset;
+                width:root.u*5.10; height:root.u*0.50; border-radius:self.height/2;
+                property <float> top-fade: self.y >= root.u*0.04 ? 1 : clamp((self.y + self.height * 0.65) / (root.u * 0.36), 0, 1);
+                property <float> bot-fade: clamp((parent.height - self.y - self.height * 0.25) / (root.u * 0.42), 0, 1);
+                property <float> row-alpha: clamp(min(self.top-fade, self.bot-fade), 0, 1);
+                visible: self.y + self.height > 0px && self.y < parent.height;
+                background: (current ? #fffffff2 : #409fe581).with-alpha((current ? 0.95 : 0.51) * self.row-alpha);
+                Text {
+                    x:root.u*0.24; width:parent.width - root.u*0.48; height:parent.height;
+                    text:label; horizontal-alignment:center; vertical-alignment:center;
+                    font-size:root.u*0.24; font-weight: current ? 600 : 500;
+                    color: (current ? #151a22 : white).with-alpha(parent.row-alpha);
+                    overflow:elide;
+                }
             }
         }
         Choice {
-            u:root.u; x:(parent.width - self.width)/2; y:root.u*6.45 - self.height/2;
+            u:root.u; x:(parent.width - self.width)/2; y:root.u*6.52 - self.height/2;
             selected:true; label:root.primary;
         }
     }
@@ -156,7 +171,7 @@ export component SetupScreen inherits Rectangle {
         Text {
             x:root.u*0.41; y:root.u*0.47; width:root.u*5.38;
             text:root.title; font-size:root.u*0.35; font-weight:700; color:white;
-            horizontal-alignment: root.rtl ? right : left;
+            horizontal-alignment: root.rtl ? right : left; overflow:elide;
         }
         Text {
             x:root.u*0.41; y:root.u*0.99; width:root.u*5.38;
@@ -173,7 +188,8 @@ export component SetupScreen inherits Rectangle {
             stroke-width:root.u*0.112;
         }
         if root.declined: Text {
-            width:parent.width; y:root.u*4.85; horizontal-alignment:center;
+            x:root.u*0.41; width:root.u*5.38; y:root.u*4.82;
+            horizontal-alignment:center; wrap:word-wrap;
             font-size:root.u*0.205; color:white;
             text:root.failed;
         }

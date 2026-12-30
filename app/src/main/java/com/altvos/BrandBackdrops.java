@@ -27,6 +27,9 @@ final class BrandBackdrops {
         "https://cdn.jsdelivr.net/gh/glukhsergey/altvOS@main/"
     };
     private static final String MANIFEST_PATH = "brands/manifest.json";
+    // Bump alongside "revision" in brands/manifest.json whenever bundled APK assets
+    // are refreshed, so older manifests or stale CDN caches never overwrite newer assets.
+    static final int BUNDLED_REVISION = 2;
     private static final long SYNC_INTERVAL_MS = 6L * 60L * 60L * 1000L;
     private static final long MIN_SYNC_GAP_MS = 30_000L;
     private static final int MAX_MANIFEST_BYTES = 256 * 1024;
@@ -83,6 +86,16 @@ final class BrandBackdrops {
         }
     }
 
+    private static final class Manifest {
+        final int revision;
+        final List<ManifestItem> items;
+
+        Manifest(int revision, List<ManifestItem> items) {
+            this.revision = revision;
+            this.items = items;
+        }
+    }
+
     private final LauncherActivity host;
     private final SharedPreferences prefs;
     private final File dir;
@@ -96,6 +109,7 @@ final class BrandBackdrops {
     private final Set<String> seenPackages = new HashSet<>();
 
     private int generation = 1, revision, width;
+    private volatile int cachedManifestRevision = 0;
     private boolean closed;
     private volatile boolean paused = true;
     private String activeKey = "", readyKey = "", loadingKey = "", cachedFrameKey = "";
@@ -233,12 +247,31 @@ final class BrandBackdrops {
         return false;
     }
 
-    private List<ManifestItem> parseManifest(byte[] jsonBytes) {
+    static boolean canOverrideBundled(int manifestRevision, String bundledHash, String itemSha256) {
+        if (bundledHash == null || bundledHash.isEmpty()) return true;
+        if (manifestRevision < BUNDLED_REVISION) return false;
+        return itemSha256 == null || itemSha256.isEmpty() || !bundledHash.equals(itemSha256);
+    }
+
+    static boolean shouldAcceptManifest(int manifestRevision, int cachedRevision) {
+        return manifestRevision >= cachedRevision;
+    }
+
+    static String bundledSourceKey(String id, String sha256) {
+        if (sha256 != null && sha256.length() >= 12) {
+            return "asset:" + id + ":" + sha256.substring(0, 12);
+        }
+        return "asset:" + id;
+    }
+
+    private Manifest parseManifest(byte[] jsonBytes) {
         ArrayList<ManifestItem> out = new ArrayList<>();
+        int manifestRevision = 1;
         try {
             JSONObject root = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
+            manifestRevision = Math.max(1, root.optInt("revision", 1));
             JSONArray items = root.optJSONArray("items");
-            if (items == null) return out;
+            if (items == null) return new Manifest(manifestRevision, out);
             for (int i = 0; i < items.length(); i++) {
                 JSONObject obj = items.optJSONObject(i);
                 if (obj == null) continue;
@@ -256,7 +289,22 @@ final class BrandBackdrops {
             }
         } catch (Exception ignored) {
         }
-        return out;
+        return new Manifest(manifestRevision, out);
+    }
+
+    private boolean clearDiskOverride(ManifestItem item) {
+        boolean removed = false;
+        File img = diskImage(item.id);
+        File hash = diskHash(item.id);
+        if (img.isFile() && img.delete()) removed = true;
+        if (hash.isFile()) hash.delete();
+        for (String pkg : item.packages) {
+            if (item.id.equals(remotePackages.get(pkg))) {
+                remotePackages.remove(pkg, item.id);
+                removed = true;
+            }
+        }
+        return removed;
     }
 
     private void loadCachedManifest() {
@@ -265,10 +313,20 @@ final class BrandBackdrops {
         try (InputStream in = new FileInputStream(cached)) {
             byte[] data = readBounded(in, MAX_MANIFEST_BYTES);
             if (data == null) return;
-            for (ManifestItem item : parseManifest(data)) {
-                if (diskImage(item.id).isFile()) {
-                    for (String pkg : item.packages) remotePackages.put(pkg, item.id);
+            Manifest manifest = parseManifest(data);
+            cachedManifestRevision = manifest.revision;
+            for (ManifestItem item : manifest.items) {
+                if (!diskImage(item.id).isFile()) continue;
+                String bundledHash = assetSha256(item.id);
+                if (!bundledHash.isEmpty()) {
+                    String diskSha = readSmallText(diskHash(item.id));
+                    boolean hashMatches = item.sha256.isEmpty() || item.sha256.equals(diskSha);
+                    if (!canOverrideBundled(manifest.revision, bundledHash, item.sha256) || !hashMatches) {
+                        clearDiskOverride(item);
+                        continue;
+                    }
                 }
+                for (String pkg : item.packages) remotePackages.put(pkg, item.id);
             }
         } catch (IOException ignored) {
         }
@@ -306,24 +364,29 @@ final class BrandBackdrops {
         if (closed || !prefs.getBoolean("brands", true)) return;
         byte[] manifestBytes = fetchBytes(MANIFEST_PATH, MAX_MANIFEST_BYTES);
         if (manifestBytes == null || closed) return;
-        List<ManifestItem> items = parseManifest(manifestBytes);
-        if (items.isEmpty()) return;
-        writeAtomic(new File(dir, "manifest.json"), manifestBytes);
+        Manifest manifest = parseManifest(manifestBytes);
+        if (manifest.items.isEmpty()) return;
+        if (!shouldAcceptManifest(manifest.revision, cachedManifestRevision)) return;
+        if (writeAtomic(new File(dir, "manifest.json"), manifestBytes)) {
+            cachedManifestRevision = manifest.revision;
+        }
 
         boolean updated = false;
-        for (ManifestItem item : items) {
+        for (ManifestItem item : manifest.items) {
             if (closed || Thread.currentThread().isInterrupted()) return;
+            String bundledHash = assetSha256(item.id);
+            if (!bundledHash.isEmpty() && !canOverrideBundled(manifest.revision, bundledHash, item.sha256)) {
+                // Bundled APK asset is authoritative (matches manifest or newer than manifest):
+                // clean up any previously downloaded override so it never shadows the APK asset.
+                if (clearDiskOverride(item)) updated = true;
+                continue;
+            }
             boolean needed = false;
             for (String pkg : item.packages) {
                 if (installed.contains(pkg)) { needed = true; break; }
             }
             if (!needed) continue;
 
-            // Skip downloading if the bundled asset already matches the manifest hash.
-            String bundledHash = assetSha256(item.id);
-            if (!bundledHash.isEmpty() && !item.sha256.isEmpty() && bundledHash.equals(item.sha256)) {
-                continue;
-            }
             File target = diskImage(item.id);
             File hashFile = diskHash(item.id);
             if (target.isFile() && !item.sha256.isEmpty() && item.sha256.equals(readSmallText(hashFile))) {
@@ -355,13 +418,27 @@ final class BrandBackdrops {
         }
         String bundledId = BUNDLED.get(pkg);
         if (bundledId != null) {
-            return new Source("asset:" + bundledId, "brands/" + bundledId + ".webp", null);
+            return new Source(
+                    bundledSourceKey(bundledId, assetSha256(bundledId)),
+                    "brands/" + bundledId + ".webp",
+                    null);
         }
         return null;
     }
 
     boolean hasBackdrop(String pkg) {
-        return resolveSource(pkg) != null;
+        if (pkg == null || pkg.isEmpty()) return false;
+        String remoteId = remotePackages.get(pkg);
+        if (remoteId != null && diskImage(remoteId).isFile()) return true;
+        return BUNDLED.containsKey(pkg);
+    }
+
+    String[] availablePackages() {
+        HashSet<String> pkgs = new HashSet<>(BUNDLED.keySet());
+        for (Map.Entry<String, String> e : remotePackages.entrySet()) {
+            if (diskImage(e.getValue()).isFile()) pkgs.add(e.getKey());
+        }
+        return pkgs.toArray(new String[0]);
     }
 
     Bitmap decodePreview(String pkg, int targetW) {

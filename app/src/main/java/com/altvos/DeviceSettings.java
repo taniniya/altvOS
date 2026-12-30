@@ -47,6 +47,7 @@ final class DeviceSettings {
     private final SharedPreferences prefs;
     private final AudioManager audio;
     private final ArrayList<Row> rows = new ArrayList<>();
+    private final java.util.HashMap<String, Boolean> availableCache = new java.util.HashMap<>();
     private static final String VENDOR = "com.slimbox.tv.settings";
     private static final String[] FLAGS = {"shelf", "glass", "zoom", "clock"};
     // {id, alias class suffix, label key}
@@ -166,10 +167,17 @@ final class DeviceSettings {
     private static final String ANDROID = "com.android.settings";
 
     boolean available(Intent target) {
+        String key = target.getAction() + "|" + target.getPackage() + "|"
+                + (target.getComponent() == null ? "" : target.getComponent().flattenToShortString())
+                + "|" + target.getScheme();
+        Boolean cached = availableCache.get(key);
+        if (cached != null) return cached;
         ResolveInfo result = host.getPackageManager().resolveActivity(target, PackageManager.MATCH_DEFAULT_ONLY);
-        return result != null && result.activityInfo != null && result.activityInfo.exported
+        boolean ok = result != null && result.activityInfo != null && result.activityInfo.exported
                 && (result.activityInfo.permission == null ||
                 host.checkSelfPermission(result.activityInfo.permission) == PackageManager.PERMISSION_GRANTED);
+        availableCache.put(key, ok);
+        return ok;
     }
 
     private Intent preferred(Intent target, String first, String second) {

@@ -1,0 +1,4 @@
+<resources>
+    <string name="power_label">altvOS · Menú de encendido</string>
+    <string name="power_description">Abre el menú de encendido del sistema al pulsar Apagar en altvOS y, si está activado en ajustes, redirige el botón Inicio desde el lanzador predeterminado. El servicio no lee el contenido de la pantalla.</string>
+</resources>

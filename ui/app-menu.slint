@@ -381,6 +381,7 @@ export component AppMenu inherits Rectangle {
                 font-size: root.u * 0.24;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
             }
 
             for n in root.visible-count: hrow := Rectangle {
@@ -402,11 +403,11 @@ export component AppMenu inherits Rectangle {
                 border-width: current ? 0px : max(1px, root.u * 0.008);
                 border-color: root.light ? #0000000c : #ffffff18;
 
+                property <length> restore-space: self.current ? rlabel.width + root.u * 0.18 : 0px;
+
                 Text {
-                    x: root.rtl
-                        ? (parent.current ? root.u * 1.56 : root.u * 0.26)
-                        : root.u * 0.26;
-                    width: parent.width - root.u * 0.52 - (parent.current ? root.u * 1.32 : 0px);
+                    x: root.rtl ? root.u * 0.26 + parent.restore-space : root.u * 0.26;
+                    width: max(0px, parent.width - root.u * 0.52 - parent.restore-space);
                     height: parent.height;
                     text: root.hidden-entries[parent.position];
                     color: parent.current ? #141821 : (root.light ? #1b1d26 : #fffffff0);
@@ -417,15 +418,18 @@ export component AppMenu inherits Rectangle {
                     horizontal-alignment: root.rtl ? right : left;
                 }
 
-                if hrow.current: Text {
+                rlabel := Text {
+                    visible: hrow.current;
                     text: root.restore-label;
                     color: #454e62;
                     x: root.rtl ? root.u * 0.24 : parent.width - self.width - root.u * 0.24;
-                    width: self.preferred-width;
+                    width: hrow.current ? min(root.u * 1.85, self.preferred-width) : 0px;
                     height: parent.height;
                     font-size: root.u * 0.21;
                     font-weight: 500;
+                    overflow: elide;
                     vertical-alignment: center;
+                    horizontal-alignment: root.rtl ? left : right;
                 }
 
                 TouchArea { clicked => { root.choose(parent.position); } }

@@ -114,19 +114,14 @@ impl Panel {
         }
     }
 
-    /// Release offscreen sheet & shrink scratch targets when Control Center is closed.
+    /// Release the 1 MiB output sheet when Control Center is closed, while keeping
+    /// the compact 384 KiB field/blur targets warm in foreground so reopens skip
+    /// mipmap generation and Gaussian blur when the wallpaper has not changed.
     pub(in crate::android::glass) fn park(&mut self, gl: &Context, ui: &Launcher) {
         self.clear_sheet(gl, ui);
         if self.backdrop_bound {
             ui.set_panel_backdrop(Image::default());
             self.backdrop_bound = false;
-        }
-        if self.targets_sized {
-            shared::shrink_texture_1x1(gl, self.field);
-            shared::shrink_texture_1x1(gl, self.blur_tmp);
-            shared::shrink_texture_1x1(gl, self.backdrop);
-            self.targets_sized = false;
-            self.last = None;
         }
     }
 

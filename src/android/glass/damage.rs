@@ -1,4 +1,4 @@
-use super::shared::{Scene, ScratchTracker};
+use super::shared::{Scene, ScratchTracker, egl_get_proc_address};
 use super::Launcher;
 use slint::{ComponentHandle, Model};
 use std::ffi::{CStr, c_char, c_void};
@@ -8,9 +8,6 @@ type SetDamage = unsafe extern "C" fn(*mut c_void, *mut c_void, *const i32, i32)
 
 #[link(name = "EGL")]
 unsafe extern "C" {
-    // Only resolve eglSetDamageRegionKHR with this signature.
-    #[link_name = "eglGetProcAddress"]
-    fn get_damage_proc(name: *const c_char) -> Option<SetDamage>;
     fn eglGetCurrentDisplay() -> *mut c_void;
     fn eglGetCurrentSurface(which: i32) -> *mut c_void;
     fn eglQueryString(display: *mut c_void, name: i32) -> *const c_char;
@@ -102,6 +99,7 @@ pub(super) struct FrameDamage {
     scratch: ScratchTracker,
     motion: Option<(i32, Bounds, Instant)>,
     resting_since: Option<Instant>,
+    last_focus: Option<(i32, Instant)>,
 }
 
 impl FrameDamage {
@@ -119,13 +117,21 @@ impl FrameDamage {
                 return None;
             }
         }
+        let set_damage = unsafe {
+            let ptr = egl_get_proc_address(c"eglSetDamageRegionKHR".as_ptr());
+            if ptr.is_null() {
+                return None;
+            }
+            std::mem::transmute::<*const c_void, SetDamage>(ptr)
+        };
         Some(Self {
-            set_damage: unsafe { get_damage_proc(c"eglSetDamageRegionKHR".as_ptr())? },
+            set_damage,
             background: i_slint_renderer_skia::OpaqueBackground::register(ui.window()),
             history: [None; 4],
             scratch: ScratchTracker::default(),
             motion: None,
             resting_since: None,
+            last_focus: None,
         })
     }
 
@@ -140,9 +146,15 @@ impl FrameDamage {
         self.history.fill(None);
         self.motion = None;
         self.resting_since = None;
+        self.last_focus = None;
     }
 
     pub fn update(&mut self, ui: &Launcher, scene: Scene, focus: f32) -> Option<[i32; 4]> {
+        let now = Instant::now();
+        let focused_index = ui.get_focused_index();
+        if self.last_focus.is_none_or(|(prev, _)| prev != focused_index) {
+            self.last_focus = Some((focused_index, now));
+        }
         if ui.get_switcher_open() || ui.get_switcher_cards().row_count() > 0 {
             self.history.fill(None);
             self.motion = None;
@@ -151,7 +163,6 @@ impl FrameDamage {
         }
         let key = (scene, focus, ui.get_grid_revision(), ui.get_enable_glass());
         let [w, h] = scene.size;
-        let now = Instant::now();
         let grid = ui.get_grid_base_static()
             && scene.entrance == 1.
             && scene.frame == 0
@@ -211,7 +222,7 @@ impl FrameDamage {
         } else if grid || panel {
             let since = self.resting_since.get_or_insert(now);
             if grid {
-                let index = ui.get_focused_index();
+                let index = focused_index;
                 let tile = Bounds::tile(index, scene);
                 let (bounds, started) = match self.motion {
                     Some((previous, dirty, start)) => {
@@ -228,7 +239,14 @@ impl FrameDamage {
                     None => (tile, now),
                 };
                 self.motion = Some((index, bounds, started));
-                (now.duration_since(*since) >= Duration::from_millis(200))
+                // Once dock-lift (540 ms) or row-scroll (280 ms) settles, any prior 185 ms
+                // focus zoom is already complete unless the user moved focus within the
+                // last 195 ms; activate partial grid updates immediately without waiting
+                // an extra 200 ms.
+                let focus_settled = self
+                    .last_focus
+                    .is_some_and(|(_, t)| now.duration_since(t) >= Duration::from_millis(195));
+                (focus_settled || now.duration_since(*since) >= Duration::from_millis(200))
                     .then_some(Layer::Grid(key, bounds))
             } else {
                 self.motion = None;

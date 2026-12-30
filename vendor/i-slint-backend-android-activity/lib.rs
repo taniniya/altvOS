@@ -24,9 +24,39 @@ use core::time::Duration;
 use i_slint_core::api::{EventLoopError, PlatformError};
 use i_slint_core::platform::{Clipboard, WindowAdapter};
 use i_slint_renderer_skia::SkiaRendererExt;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
+
+// Android NDK AChoreographer (API 24+, minSdk is 26). Attaches directly to the
+// native activity thread's ALooper so sustained animations start right on VSync
+// with the full frame budget instead of sleeping past the VSync deadline.
+#[repr(C)]
+struct AChoreographer {
+    _private: [u8; 0],
+}
+
+type AChoreographerFrameCallback =
+    unsafe extern "C" fn(frame_time_nanos: std::ffi::c_long, data: *mut std::ffi::c_void);
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn AChoreographer_getInstance() -> *mut AChoreographer;
+    fn AChoreographer_postFrameCallback(
+        choreographer: *mut AChoreographer,
+        callback: AChoreographerFrameCallback,
+        data: *mut std::ffi::c_void,
+    );
+}
+
+unsafe extern "C" fn on_choreographer_vsync(
+    _frame_time_nanos: std::ffi::c_long,
+    data: *mut std::ffi::c_void,
+) {
+    // SAFETY: `data` points to a heap-pinned Cell<u8> owned by `run_event_loop`.
+    let state = unsafe { &*(data as *const Cell<u8>) };
+    state.set(2);
+}
 
 thread_local! {
     static CURRENT_WINDOW: RefCell<Weak<AndroidWindowAdapter>> = RefCell::new(Default::default());
@@ -99,24 +129,43 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
         Ok(self.window.clone())
     }
     fn run_event_loop(&self) -> Result<(), PlatformError> {
-        // altvOS: account for rendering and swap time in the 60 Hz frame budget.
-        // The looper can still wake immediately on input. Never spin without a draw.
-        let mut last_draw = None::<std::time::Instant>;
+        // altvOS: pace sustained animations on Android's hardware AChoreographer VSync
+        // so every frame starts at VSync t=0 with the full 16.67 ms budget, while idle
+        // input draws immediately with zero VSync delay and zero idle wakeups.
+        let choreographer = unsafe { AChoreographer_getInstance() };
+        // 0 = idle, 1 = vsync callback posted for next frame, 2 = vsync callback fired.
+        let vsync_state = Box::new(Cell::new(0u8));
+        let vsync_ptr = (&*vsync_state as *const Cell<u8>) as *mut std::ffi::c_void;
+        let mut vsync_posted_at = None::<std::time::Instant>;
         let mut trim_at = None::<(std::time::Instant, bool)>;
         loop {
+            let animating =
+                self.window.pending_redraw.get() || self.window.window.has_active_animations();
+            if !animating && vsync_state.get() == 2 {
+                vsync_state.set(0);
+                vsync_posted_at = None;
+            }
             let mut timeout = i_slint_core::platform::duration_until_next_timer_update();
-            // AfterRendering may request another frame after Slint's animation
-            // clock stops. Pace it normally instead of waiting for idle trim.
-            if self.window.pending_redraw.get() || self.window.window.has_active_animations() {
-                let frame_duration = last_draw.take().map_or(Duration::from_millis(10), |start| {
-                    // Leave scheduling headroom for the Android looper. EGL
-                    // swap interval 1 still paces sustained animations.
-                    Duration::from_millis(14).saturating_sub(start.elapsed())
-                });
-                timeout = Some(match timeout {
-                    Some(x) => x.min(frame_duration),
-                    None => frame_duration,
-                })
+            if animating {
+                if !choreographer.is_null() {
+                    if vsync_state.get() == 1 {
+                        // Watchdog timeout in case a headless display stalls DisplayEventReceiver.
+                        let fallback = vsync_posted_at
+                            .map_or(Duration::from_millis(24), |t| {
+                                Duration::from_millis(24).saturating_sub(t.elapsed())
+                            });
+                        timeout = Some(timeout.map_or(fallback, |x| x.min(fallback)));
+                    } else {
+                        // Ready to render immediately (idle input or VSync already fired).
+                        timeout = Some(Duration::ZERO);
+                    }
+                } else {
+                    let frame_duration = vsync_posted_at
+                        .map_or(Duration::ZERO, |start| {
+                            Duration::from_millis(16).saturating_sub(start.elapsed())
+                        });
+                    timeout = Some(timeout.map_or(frame_duration, |x| x.min(frame_duration)));
+                }
             }
             if let Some((deadline, _)) = trim_at {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -147,11 +196,37 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             if r?.is_break() {
                 break;
             }
-            if self.window.pending_redraw.take() {
-                last_draw = Some(std::time::Instant::now());
+            let vsync_ready = if choreographer.is_null() {
+                true
+            } else if vsync_state.get() != 1 {
+                true
+            } else {
+                vsync_posted_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(24))
+            };
+            if vsync_ready && self.window.pending_redraw.take() {
+                // Post the next VSync callback BEFORE do_render() so if eglSwapBuffers blocks
+                // until the upcoming VSync, that callback is already pending in ALooper when
+                // do_render() returns and the next frame starts immediately at 60 FPS.
+                if !choreographer.is_null() {
+                    if vsync_state.get() != 1 {
+                        vsync_state.set(1);
+                        vsync_posted_at = Some(std::time::Instant::now());
+                        unsafe {
+                            AChoreographer_postFrameCallback(
+                                choreographer,
+                                on_choreographer_vsync,
+                                vsync_ptr,
+                            );
+                        }
+                    }
+                } else {
+                    vsync_posted_at = Some(std::time::Instant::now());
+                }
                 self.window.do_render()?;
                 trim_at = Some((std::time::Instant::now() + Duration::from_millis(750), false));
-            } else if let Some((deadline, background)) = trim_at
+            } else if !self.window.pending_redraw.get()
+                && !self.window.window.has_active_animations()
+                && let Some((deadline, background)) = trim_at
                 && std::time::Instant::now() >= deadline
             {
                 trim_at = None;

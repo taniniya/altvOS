@@ -1,0 +1,4 @@
+<resources>
+    <string name="power_label">altvOS · Güç Menüsü</string>
+    <string name="power_description">altvOS içinde Kapat düğmesine basıldığında sistem güç menüsünü açar ve ayarlarda etkinse Ana Ekran tuşunu varsayılan başlatıcıdan geri yönlendirir. Hizmet ekran içeriğini okumaz.</string>
+</resources>
