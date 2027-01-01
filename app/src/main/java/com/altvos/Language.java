@@ -136,17 +136,22 @@ final class Language {
     }
 
     private static HashMap<String, String> build(String code) {
+        HashMap<String, String> result;
         switch (code) {
-            case "ja": return ja();
-            case "ja-en": return jaEn();
-            case "ru": return ru();
-            case "es": return es();
-            case "tr": return tr();
-            case "zh-Hans": return zhHans();
-            case "zh-Hant": return zhHant();
-            case "ar": return ar();
+            case "ja": result = ja(); break;
+            case "ja-en": result = jaEn(); break;
+            case "ru": result = ru(); break;
+            case "es": result = es(); break;
+            case "tr": result = tr(); break;
+            case "zh-Hans": result = zhHans(); break;
+            case "zh-Hant": result = zhHant(); break;
+            case "ar": result = ar(); break;
             default: return en();
         }
+        for (java.util.Map.Entry<String, String> entry : en().entrySet()) {
+            if (!result.containsKey(entry.getKey())) result.put(entry.getKey(), entry.getValue());
+        }
+        return result;
     }
 
     private static void put(HashMap<String, String> map, String key, String value) {
@@ -241,7 +246,6 @@ private static HashMap<String, String> ja() {
         put(m, "wall.server_applied", "壁紙に設定しました");
         put(m, "dialog.save", "保存");
         put(m, "settings.shelf_recs", "Top Shelf のおすすめ");
-        put(m, "settings.youtube", "YouTube ブランド背景");
         put(m, "settings.glass", "Dock ガラスパネル");
         put(m, "settings.zoom", "タイルズーム");
         put(m, "settings.glow", "アイコンのハイライト");
@@ -564,6 +568,13 @@ private static HashMap<String, String> ja() {
         put(m, "mic.denied", "マイクが許可されていません。設定から許可してください");
         put(m, "mic.speak", "話しかけてください");
         put(m, "mic.unavailable", "マイクを使えませんでした");
+        put(m, "settings.usage_access", "使用状況へのアクセス");
+        put(m, "settings.clear_switcher_cache", "プレビューキャッシュを消去");
+        put(m, "settings.brands", "アプリブランドの背景");
+        put(m, "switcher.home", "ホーム");
+        put(m, "switcher.hint", "閉じる  ·  OK 開く");
+        put(m, "settings.app_switcher", "アプリ切り替え画面");
+        put(m, "settings.open_switcher", "アプリ切り替え画面を開く");
         return m;
     }
 
@@ -653,7 +664,6 @@ private static HashMap<String, String> ja() {
         put(m, "wall.server_applied", "壁紙に設定しました");
         put(m, "dialog.save", "保存");
         put(m, "settings.shelf_recs", "Top Shelf のおすすめ");
-        put(m, "settings.youtube", "YouTube ブランド背景");
         put(m, "settings.glass", "Dock ガラスパネル");
         put(m, "settings.zoom", "タイルズーム");
         put(m, "settings.glow", "アイコンのハイライト");
@@ -976,6 +986,13 @@ private static HashMap<String, String> ja() {
         put(m, "mic.denied", "マイクが許可されていません。設定から許可してください");
         put(m, "mic.speak", "話しかけてください");
         put(m, "mic.unavailable", "マイクを使えませんでした");
+        put(m, "settings.usage_access", "Usage Access");
+        put(m, "settings.clear_switcher_cache", "Clear Preview Cache");
+        put(m, "settings.brands", "App Brand Backdrops");
+        put(m, "switcher.home", "Home");
+        put(m, "switcher.hint", "close  ·  OK open");
+        put(m, "settings.app_switcher", "App Switcher");
+        put(m, "settings.open_switcher", "Open App Switcher");
         return m;
     }
 

@@ -22,11 +22,11 @@ public final class LanguageTest {
     }
 
     public static void main(String[] args) throws Exception {
-        // Japanese and Japanese-English precede the upstream English, Russian, Spanish, Turkish, Chinese, and Arabic catalogs.
-        assert "en".equals(Language.CODES[0]);
-        assert "ru".equals(Language.CODES[1]);
-        assert "English".equals(Language.NATIVES[0]);
-        assert "Русский".equals(Language.NATIVES[1]);
+        // Japanese and Japanese-English precede the Russian, English, Spanish, Turkish, Chinese, and Arabic catalogs.
+        assert "ja".equals(Language.CODES[0]);
+        assert "ja-en".equals(Language.CODES[1]);
+        assert "Русский".equals(Language.NATIVES[2]);
+        assert "English".equals(Language.NATIVES[3]);
         assert Language.CODES.length == 9;
         assert Language.CODES.length == Language.NATIVES.length;
 
@@ -70,19 +70,19 @@ public final class LanguageTest {
         assert "ru".equals(Language.current());
         assert "ru".equals(Language.activeTableCode());
         assert "Настройки".equals(Language.t("settings"));
-        assert "Авто · Русский".equals(Language.displayName());
+        assert "Как на устройстве · Русский".equals(Language.displayName());
         assert !Language.rtl();
 
         Language.load("auto", Locale.US);
         assert "Settings".equals(Language.t("settings"));
-        assert "Automatic · English".equals(Language.displayName());
+        assert "Same as device · English".equals(Language.displayName());
         assert "en".equals(Language.activeTableCode());
 
         Language.load("auto", new Locale("es", "ES"));
-        assert "Automático · Español".equals(Language.displayName());
+        assert "Del dispositivo · Español".equals(Language.displayName());
 
         Language.load("auto", new Locale("tr", "TR"));
-        assert "Otomatik · Türkçe".equals(Language.displayName());
+        assert "Cihazla aynı · Türkçe".equals(Language.displayName());
 
         Language.choose("es", Locale.US);
         assert "es".equals(Language.current());
