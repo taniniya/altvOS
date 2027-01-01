@@ -439,7 +439,6 @@ impl Android {
             self.text("control.gamepads").into(),
             self.text("control.access").into(),
             self.text("control.security").into(),
-            self.text("control.muse").into(),
         ])));
         ui.set_quick_titles(ModelRc::new(VecModel::from(vec![
             "".into(),
@@ -453,7 +452,6 @@ impl Android {
             self.text("quick.remotes").into(),
             self.text("quick.access").into(),
             self.text("quick.protect").into(),
-            "Muse".into(),
         ])));
         ui.set_setup_languages(ModelRc::new(VecModel::from(self.language_choices())));
         ui.set_setup_language(self.language_index());
