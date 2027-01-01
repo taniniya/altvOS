@@ -34,7 +34,6 @@ android {
         applicationId = "com.altvos"
         minSdk = minimumAndroidApi
         targetSdk = 35
-<<<<<<< HEAD
         versionCode = 27
         versionName = "0.8.7"
     }
