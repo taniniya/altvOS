@@ -2327,10 +2327,6 @@ export component Launcher inherits Window {
         height: root.height;
         background: black.transparentize(1 - root.transition-dim);
     }
-    if root.card-menu && root.backdrop-dim > 0: Rectangle {
-        x: 0px; y: dock.y; width: root.width; height: root.height - dock.y;
-        background: black.transparentize(1 - root.transition-dim);
-    }
     if !root.saver-on && ((root.settings-title!="" && (root.settings-open > 0 || root.menu-transition || root.menu-fade-mode != 0)) || root.priming-menu): Rectangle {
         property <float> p: root.transition-progress;
         x: root.card-menu ? root.launch-x * (1 - p) : 0px;
